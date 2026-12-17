@@ -29,6 +29,14 @@ import kotlin.system.exitProcess
 object CrashReporter {
 
     private const val TAG = "CrashReporter"
+
+    /**
+     * Bounds crash logs before persisting them or sending them across Binder to [CrashActivity].
+     * 32K UTF-16 chars (~64 KB) stays well below Android's 1 MB Binder limit even for deep
+     * [StackOverflowError] traces (which otherwise kill `:crash_process` with
+     * `TransactionTooLargeException`).
+     */
+    internal const val MAX_CRASH_LOG_CHARS = 32_768
     private lateinit var appSettings: AppSettings // Declare AppSettings
 
     fun init(application: Application) {
@@ -63,11 +71,19 @@ object CrashReporter {
             builder.append("Thread: ${thread.name}\n")
             builder.append("===============================\n\n")
             builder.append(Log.getStackTraceString(throwable))
-            val crashLog = builder.toString()
+            val crashLog = truncateCrashLog(builder.toString())
 
             Log.e(TAG, "Uncaught exception on thread ${thread.name}: $crashLog")
-            appSettings.addCrashLogEntry(crashLog) // Add to crash log history
-            CrashActivity.start(application.applicationContext, crashLog) // Start CrashActivity
+            try {
+                appSettings.addCrashLogEntry(crashLog) // Add to crash log history
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to save crash log entry", t)
+            }
+            try {
+                CrashActivity.start(application.applicationContext, crashLog) // Start CrashActivity
+            } catch (t: Throwable) {
+                Log.e(TAG, "Failed to start CrashActivity", t)
+            }
             // Terminate the crashed process to ensure a clean restart
             android.os.Process.killProcess(android.os.Process.myPid())
             System.exit(1)
@@ -88,6 +104,44 @@ object CrashReporter {
             cause = cause.cause
         }
         return false
+    }
+
+    /**
+     * Keeps both the head (header, exception type, top frames) and tail (entry/cause frames)
+     * when a trace exceeds [maxChars], returning a string of length at most [maxChars].
+     */
+    internal fun truncateCrashLog(
+        crashLog: String,
+        maxChars: Int = MAX_CRASH_LOG_CHARS
+    ): String {
+        if (maxChars <= 0) return ""
+        if (crashLog.length <= maxChars) return crashLog
+
+        val maxMarker = "\n\n... [truncated ${crashLog.length} chars] ...\n\n"
+        val available = maxChars - maxMarker.length
+        if (available < 2) return crashLog.take(maxChars)
+
+        val headBudget = available / 2
+        val tailBudget = available - headBudget
+
+        var headEnd = headBudget
+        val headNewline = crashLog.lastIndexOf('\n', headBudget)
+        if (headNewline >= headBudget / 2) {
+            headEnd = headNewline
+        }
+
+        val rawTailStart = crashLog.length - tailBudget
+        var tailStart = rawTailStart
+        val tailNewline = crashLog.indexOf('\n', rawTailStart)
+        if (tailNewline in rawTailStart..(rawTailStart + tailBudget / 2) && tailNewline + 1 < crashLog.length) {
+            tailStart = tailNewline + 1
+        }
+
+        if (tailStart <= headEnd) return crashLog.take(maxChars)
+
+        val omitted = tailStart - headEnd
+        val marker = "\n\n... [truncated $omitted chars] ...\n\n"
+        return crashLog.substring(0, headEnd) + marker + crashLog.substring(tailStart)
     }
 
     fun testCrash() {

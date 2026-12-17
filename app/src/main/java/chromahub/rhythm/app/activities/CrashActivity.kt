@@ -66,6 +66,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.res.stringResource
+import android.util.Log
+import chromahub.rhythm.app.util.CrashReporter
 import chromahub.rhythm.app.util.windowScreenWidthDp
 import chromahub.rhythm.app.util.windowScreenHeightDp
 
@@ -548,10 +550,14 @@ class CrashActivity : AppCompatActivity() {
 
         fun start(context: Context, crashLog: String) {
             val intent = Intent(context, CrashActivity::class.java).apply {
-                putExtra(EXTRA_CRASH_LOG, crashLog)
+                putExtra(EXTRA_CRASH_LOG, CrashReporter.truncateCrashLog(crashLog))
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             }
-            context.startActivity(intent)
+            try {
+                context.startActivity(intent)
+            } catch (e: Exception) {
+                Log.e("CrashActivity", "Failed to launch CrashActivity", e)
+            }
         }
     }
 

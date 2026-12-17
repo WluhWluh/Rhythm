@@ -1204,11 +1204,15 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED && !changed) {
                         return
                     }
-                    val mediaItems = mutableListOf<MediaItem>()
-                    for (i in 0 until player.mediaItemCount) {
-                        mediaItems.add(player.getMediaItemAt(i))
+                    val currentIndex = player.currentMediaItemIndex
+                    if (!changed) {
+                        if (currentIndex != C.INDEX_UNSET) {
+                            preloadController.setPlayingIndex(currentIndex)
+                        }
+                        return
                     }
-                    preloadController.addOrUpdateQueue(mediaItems)
+                    val mediaItems = List(player.mediaItemCount) { player.getMediaItemAt(it) }
+                    preloadController.addOrUpdateQueue(mediaItems, currentIndex)
                     changed
                 } else {
                     reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED
