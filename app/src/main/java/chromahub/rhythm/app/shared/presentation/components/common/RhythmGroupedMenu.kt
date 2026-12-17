@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
+import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.util.HapticType
 import chromahub.rhythm.app.util.HapticUtils
 
@@ -48,6 +49,7 @@ data class RhythmMenuItem(
     val iconContainerColor: Color,
     val iconTint: Color,
     val isDestructive: Boolean = false,
+    val isSelected: Boolean = false,
     val onClick: () -> Unit
 )
 
@@ -77,7 +79,11 @@ fun RhythmGroupedMenuContent(
                     item.onClick()
                 },
                 shape = groupedMenuRowShape(index, items.size),
-                color = MaterialTheme.colorScheme.surfaceContainer,
+                color = if (item.isSelected) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                },
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -117,7 +123,7 @@ fun RhythmGroupedMenuContent(
                     Text(
                         text = item.title,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = if (item.isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (item.isDestructive) {
                             MaterialTheme.colorScheme.error
                         } else {
@@ -125,6 +131,15 @@ fun RhythmGroupedMenuContent(
                         },
                         modifier = Modifier.weight(1f)
                     )
+                    if (item.isSelected) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = RhythmIcons.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }

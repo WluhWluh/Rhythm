@@ -2647,8 +2647,41 @@ private fun LocalNavigationContent(
                     RhythmGuardSettingsScreen(onBackClick = navigateBackOrToSettings)
                 }
 
-                composable(Screen.TunerKaraoke.route) {
-                    KaraokeSettingsScreen(onBackClick = navigateBackOrToSettings)
+                // Match Screen.Equalizer / Screen.TunerViper slide-up entrance and exit transitions.
+                composable(
+                    route = Screen.TunerKaraoke.route,
+                    enterTransition = {
+                        fadeIn(animationSpec = tween(300)) +
+                                slideInVertically(
+                                    initialOffsetY = { it / 4 },
+                                    animationSpec = tween(350, easing = EaseInOutQuart)
+                                )
+                    },
+                    exitTransition = {
+                        if (targetState.destination.route == Screen.Player.route) {
+                            ExitTransition.None
+                        } else {
+                            fadeOut(animationSpec = tween(300))
+                        }
+                    },
+                    popEnterTransition = {
+                        if (initialState.destination.route == Screen.Player.route) {
+                            EnterTransition.None
+                        } else {
+                            fadeIn(animationSpec = tween(200))
+                        }
+                    },
+                    popExitTransition = {
+                        fadeOut(animationSpec = tween(300)) +
+                                slideOutVertically(
+                                    targetOffsetY = { it / 4 },
+                                    animationSpec = tween(350, easing = EaseInOutQuart)
+                                )
+                    }
+                ) {
+                    SlideUpCornerWrapper {
+                        KaraokeSettingsScreen(onBackClick = navigateBackOrToSettings)
+                    }
                 }
 
                 composable(Screen.TunerLyrics.route) {

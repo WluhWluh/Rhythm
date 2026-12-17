@@ -11,9 +11,13 @@ import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -21,6 +25,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,25 +39,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.SplitButtonDefaults
-import androidx.compose.material3.SplitButtonLayout
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -64,6 +68,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -71,17 +76,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -102,13 +111,27 @@ import chromahub.rhythm.app.core.domain.audio.KaraokeUiState
 import chromahub.rhythm.app.core.domain.audio.KaraokeUnsupportedReason
 import chromahub.rhythm.app.infrastructure.audio.karaoke.KaraokeControllerRegistry
 import chromahub.rhythm.app.shared.data.model.AppSettings
+import chromahub.rhythm.app.shared.presentation.components.getIconPalette
 import chromahub.rhythm.app.shared.presentation.components.common.CollapsibleHeaderScreen
-import chromahub.rhythm.app.shared.presentation.components.common.rememberSyncedSliderState
+import chromahub.rhythm.app.shared.presentation.components.common.CookieHorizontalSlider
+import chromahub.rhythm.app.shared.presentation.components.common.ExpressiveFilledTonalIconButton
+import chromahub.rhythm.app.shared.presentation.components.common.RhythmButtonSize
+import chromahub.rhythm.app.shared.presentation.components.common.RhythmButtonType
+import chromahub.rhythm.app.shared.presentation.components.common.RhythmDetailActionButton
+import chromahub.rhythm.app.shared.presentation.components.common.RhythmDetailActionButtonFullWidth
+import chromahub.rhythm.app.shared.presentation.components.common.RhythmGroupedButton
+import chromahub.rhythm.app.shared.presentation.components.common.RhythmGroupedInputCard
+import chromahub.rhythm.app.shared.presentation.components.common.RhythmGroupedMenuContent
+import chromahub.rhythm.app.shared.presentation.components.common.RhythmMenuItem
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
+import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
 import chromahub.rhythm.app.ui.theme.ActiveItemShape
+import chromahub.rhythm.app.util.HapticType
+import chromahub.rhythm.app.util.HapticUtils
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -131,7 +154,6 @@ fun KaraokeSettingsScreen(
     val rawAudioOffloadEnabled by appSettings.audioOffloadEnabled.collectAsState()
     val isOffloadEnforcedByLiteMode by appSettings.isOffloadEnforcedByLiteMode.collectAsState()
     val isKaraokeHoldingAudio by appSettings.isKaraokeSessionHoldingAudio.collectAsState()
-    val hapticFeedback = LocalHapticFeedback.current
 
     val effectivePausedBanner = KaraokeExclusivityPolicy.resolvePausedBanner(
         rawAudioRoutingMode = rawRoutingMode,
@@ -187,18 +209,21 @@ fun KaraokeSettingsScreen(
         else -> null
     }
 
-    val onToggleRequested: (Boolean) -> Unit = { wantEnabled ->
-        if (wantEnabled && !uiState.isReadyToEnable) {
-            hapticFeedback.performHapticFeedback(HapticFeedbackType.ToggleOff)
-            modelExpanded = true
-            modelHighlightToken++
-        } else {
-            hapticFeedback.performHapticFeedback(
-                if (wantEnabled) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff
-            )
-            activeController.setEnabled(wantEnabled)
-        }
+    var showContent by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(ContentEntranceDelayMs)
+        showContent = true
     }
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (showContent) 1f else 0f,
+        animationSpec = tween(durationMillis = ContentEntranceAlphaDurationMs),
+        label = "karaokeContentAlpha"
+    )
+    val contentOffset by animateFloatAsState(
+        targetValue = if (showContent) 0f else ContentEntranceOffsetPx,
+        animationSpec = tween(durationMillis = ContentEntranceOffsetDurationMs),
+        label = "karaokeContentOffset"
+    )
 
     CollapsibleHeaderScreen(
         title = stringResource(R.string.settings_karaoke_title),
@@ -222,12 +247,6 @@ fun KaraokeSettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .toggleable(
-                            enabled = !uiState.isHydrating,
-                            value = uiState.enabled,
-                            role = Role.Switch,
-                            onValueChange = onToggleRequested
-                        )
                         .padding(horizontal = 20.dp, vertical = 12.dp)
                 ) {
                     Icon(
@@ -258,60 +277,84 @@ fun KaraokeSettingsScreen(
                         }
                     }
                     Spacer(modifier = Modifier.width(12.dp))
+                    // Match EqualizerScreen by keeping the toggle hit target on the switch itself;
+                    // TunerAnimatedSwitch already triggers its own HapticUtils tick on press.
                     TunerAnimatedSwitch(
                         checked = uiState.enabled,
-                        onCheckedChange = onToggleRequested,
+                        onCheckedChange = { wantEnabled ->
+                            if (wantEnabled && !uiState.isReadyToEnable) {
+                                modelExpanded = true
+                                modelHighlightToken++
+                            } else {
+                                activeController.setEnabled(wantEnabled)
+                            }
+                        },
                         enabled = !uiState.isHydrating
                     )
                 }
             }
         }
     ) { modifier ->
+        // Match EqualizerScreen's LazyColumn entrance alpha/offset cadence while keeping the
+        // opaque background behind the transformed content during the slide-up route transition.
         LazyColumn(
             contentPadding = PaddingValues(
-                top = 16.dp,
                 bottom = 24.dp + LocalMiniPlayerPadding.current.calculateBottomPadding()
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
+                .graphicsLayer {
+                    alpha = contentAlpha
+                    translationY = contentOffset
+                }
                 .padding(horizontal = 24.dp)
         ) {
             item(key = "karaoke_mix_controls") {
                 AnimatedVisibility(
                     visible = uiState.enabled,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut()
+                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)
                 ) {
-                    KaraokeMixCard(
-                        uiState = uiState,
-                        onPreviewBlend = activeController::previewBlend,
-                        onCommitBlend = activeController::commitBlend,
-                        onResetBlend = {
-                            hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
-                            activeController.resetBlend()
-                        }
-                    )
+                    // Keep the 24.dp clearance inside AnimatedVisibility (matching
+                    // PerformanceSettingsScreen's top=0 LazyColumn + inner Spacer(24.dp) pattern):
+                    // while expanding/collapsing, the card glides through CollapsibleHeaderScreen's
+                    // static 0..24.dp fade flush beneath the header pill, and once settled it rests
+                    // cleanly at y = 24.dp with zero top fade.
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(modifier = Modifier.height(HeaderBlendClearance))
+                        KaraokeMixCard(
+                            uiState = uiState,
+                            onPreviewBlend = activeController::previewBlend,
+                            onCommitBlend = activeController::commitBlend,
+                            onResetBlend = activeController::resetBlend
+                        )
+                    }
                 }
             }
 
             item(key = "karaoke_model_section") {
-                KaraokeCollapsibleSection(
-                    title = stringResource(R.string.karaoke_section_model),
-                    summary = modelSummaryText(uiState),
-                    expanded = modelExpanded,
-                    highlightToken = modelHighlightToken,
-                    onToggleExpanded = { modelExpanded = !modelExpanded }
-                ) {
-                    KaraokeModelSectionContent(
-                        uiState = uiState,
-                        onDownloadOfficial = activeController::downloadOfficialModel,
-                        onDownloadFromUrl = activeController::downloadModelFromUrl,
-                        onImportFile = { importModelLauncher.launch(arrayOf("*/*")) },
-                        onCancelTransfer = activeController::cancelModelTransfer,
-                        onDeleteModel = activeController::deleteModel
-                    )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Matches both HeaderBlendClearance (when Karaoke is off) and the 24.dp gap
+                    // between headerless card groups in RhythmStatsScreen (when expanded).
+                    Spacer(modifier = Modifier.height(SectionSpacing))
+                    KaraokeCollapsibleSection(
+                        icon = MaterialSymbolIcon("memory", filled = true),
+                        title = stringResource(R.string.karaoke_section_model),
+                        summary = modelSummaryText(uiState),
+                        expanded = modelExpanded,
+                        highlightToken = modelHighlightToken,
+                        onToggleExpanded = { modelExpanded = !modelExpanded }
+                    ) {
+                        KaraokeModelSectionContent(
+                            uiState = uiState,
+                            onDownloadOfficial = activeController::downloadOfficialModel,
+                            onDownloadFromUrl = activeController::downloadModelFromUrl,
+                            onImportFile = { importModelLauncher.launch(arrayOf("*/*")) },
+                            onCancelTransfer = activeController::cancelModelTransfer,
+                            onDeleteModel = activeController::deleteModel
+                        )
+                    }
                 }
             }
         }
@@ -325,6 +368,7 @@ private fun KaraokeMixCard(
     onCommitBlend: (Float) -> Unit,
     onResetBlend: () -> Unit
 ) {
+    val context = LocalContext.current
     val hapticFeedback = LocalHapticFeedback.current
     var sliderBlend by remember {
         mutableFloatStateOf(KaraokeMixCurve.sanitizeBlend(uiState.liveBlend))
@@ -332,110 +376,145 @@ private fun KaraokeMixCard(
     LaunchedEffect(uiState.liveBlend) {
         sliderBlend = KaraokeMixCurve.sanitizeBlend(uiState.liveBlend)
     }
-    val blendSliderState = rememberSyncedSliderState(
-        value = sliderBlend,
-        valueRange = 0f..1f
-    )
+    val signedBlend = (sliderBlend * 200f) - 100f
+    val isModified = abs(sliderBlend - KaraokeMixCurve.DEFAULT_BLEND) > 0.005f
     val sliderCd = stringResource(R.string.karaoke_mix_slider_cd)
     val mixStateDescription = mixAccessibilityStateDescription(sliderBlend)
     val statusLine = expandedStatusLineText(uiState)
 
-    Column(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(CardCornerRadius))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .padding(16.dp)
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        ),
+        shape = RoundedCornerShape(CardCornerRadius),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        // Keep Vocals on the left and Accompaniment on the right to match the 0f..1f slider in RTL locales.
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .alpha(if (uiState.isUnsupportedTrack) UnsupportedSliderAlpha else 1f)
-            ) {
-                Slider(
-                    state = blendSliderState,
-                    onValueChange = { value ->
-                        sliderBlend = value
-                        onPreviewBlend(value)
-                    },
-                    onValueChangeFinished = {
-                        hapticFeedback.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                        onCommitBlend(sliderBlend)
-                    },
-                    track = { state ->
-                        SliderDefaults.CenteredTrack(
-                            sliderState = state,
-                            trackCornerSize = MixTrackCornerSize,
-                            modifier = Modifier.height(MixTrackHeight)
-                        )
-                    },
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+        ) {
+            // Keep Vocals on the left and Accompaniment on the right to match the 0f..1f slider in RTL locales.
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics {
-                            contentDescription = sliderCd
-                            stateDescription = mixStateDescription
-                        }
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp)
+                        .alpha(if (uiState.isUnsupportedTrack) UnsupportedSliderAlpha else 1f)
                 ) {
-                    Text(
-                        text = stringResource(R.string.karaoke_mix_vocals),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Start,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f)
+                    // Reuse Rhythm's audio tuning CookieHorizontalSlider mapped to -100..100 so
+                    // its zero-center tick, center snap, and 2% gain resolution stay intact.
+                    CookieHorizontalSlider(
+                        value = signedBlend,
+                        onValueChange = { signed ->
+                            val blend = ((signed + 100f) / 200f).coerceIn(
+                                KaraokeMixCurve.PURE_VOCAL_BLEND,
+                                KaraokeMixCurve.PURE_ACCOMP_BLEND
+                            )
+                            sliderBlend = blend
+                            onPreviewBlend(blend)
+                        },
+                        onValueChangeFinished = { onCommitBlend(sliderBlend) },
+                        valueRange = -100f..100f,
+                        step = MixSliderStep,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        thumbColor = MaterialTheme.colorScheme.onPrimary,
+                        showCenterMarker = true,
+                        centerAnchored = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(MixSliderHeight)
+                            .semantics {
+                                contentDescription = sliderCd
+                                stateDescription = mixStateDescription
+                                progressBarRangeInfo = ProgressBarRangeInfo(
+                                    current = sliderBlend,
+                                    range = KaraokeMixCurve.PURE_VOCAL_BLEND..KaraokeMixCurve.PURE_ACCOMP_BLEND
+                                )
+                                setProgress { target ->
+                                    val clamped = KaraokeMixCurve.sanitizeBlend(target)
+                                    sliderBlend = clamped
+                                    onPreviewBlend(clamped)
+                                    onCommitBlend(clamped)
+                                    true
+                                }
+                            }
                     )
 
-                    IconButton(
-                        onClick = {
-                            sliderBlend = KaraokeMixCurve.DEFAULT_BLEND
-                            onResetBlend()
-                        },
-                        modifier = Modifier.size(32.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
                     ) {
-                        Icon(
-                            imageVector = MaterialSymbolIcon("restart_alt"),
-                            contentDescription = stringResource(R.string.karaoke_mix_reset_cd),
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            text = stringResource(R.string.karaoke_mix_vocals),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Start,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        ExpressiveFilledTonalIconButton(
+                            onClick = {
+                                HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.MEDIUM)
+                                sliderBlend = KaraokeMixCurve.DEFAULT_BLEND
+                                onResetBlend()
+                            },
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = if (isModified) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                },
+                                contentColor = if (isModified) {
+                                    MaterialTheme.colorScheme.onSecondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                }
+                            ),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = MaterialSymbolIcon("restart_alt", filled = true),
+                                contentDescription = stringResource(R.string.karaoke_mix_reset_cd),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        Text(
+                            text = stringResource(R.string.karaoke_mix_accompaniment),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.End,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f)
                         )
                     }
-
-                    Text(
-                        text = stringResource(R.string.karaoke_mix_accompaniment),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.End,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f)
-                    )
                 }
             }
-        }
 
-        if (statusLine != null) {
+            // Always reserve a single bodySmall line so the card height stays fixed between
+            // initial expansion (when phase is briefly null) and the first status/load update.
             Text(
-                text = statusLine,
+                text = statusLine ?: " ",
+                minLines = 1,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 4.dp)
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .then(if (statusLine == null) Modifier.clearAndSetSemantics {} else Modifier)
             )
         }
     }
@@ -443,6 +522,7 @@ private fun KaraokeMixCard(
 
 @Composable
 private fun KaraokeCollapsibleSection(
+    icon: MaterialSymbolIcon,
     title: String,
     summary: String,
     expanded: Boolean,
@@ -450,6 +530,9 @@ private fun KaraokeCollapsibleSection(
     onToggleExpanded: () -> Unit,
     content: @Composable () -> Unit
 ) {
+    val context = LocalContext.current
+    val hapticFeedback = LocalHapticFeedback.current
+    val iconPalette = getIconPalette(icon)
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         label = "karaokeCollapsibleArrow"
@@ -495,12 +578,33 @@ private fun KaraokeCollapsibleSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggleExpanded)
+                .clickable {
+                    HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.LIGHT)
+                    onToggleExpanded()
+                }
                 .semantics { stateDescription = stateLabel }
                 .padding(horizontal = 20.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = CircleShape,
+                color = iconPalette.container
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconPalette.tint,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
             Column(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.weight(1f)
@@ -517,12 +621,12 @@ private fun KaraokeCollapsibleSection(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodyMedium
                 )
             }
 
             Icon(
-                imageVector = MaterialSymbolIcon("keyboard_arrow_down"),
+                imageVector = RhythmIcons.ExpandMore,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.rotate(arrowRotation)
@@ -531,7 +635,7 @@ private fun KaraokeCollapsibleSection(
 
         AnimatedVisibility(visible = expanded) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 20.dp, end = 20.dp, bottom = 16.dp)
@@ -559,10 +663,22 @@ private fun KaraokeModelSectionContent(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val hapticFeedback = LocalHapticFeedback.current
     var sourceMode by remember { mutableStateOf(KaraokeModelSourceMode.OFFICIAL_URL) }
     // Remember the last URL mode so the field keeps its text during AnimatedVisibility exit to LOCAL_FILE.
     var lastUrlMode by remember { mutableStateOf(KaraokeModelSourceMode.OFFICIAL_URL) }
-    var customUrlInput by remember { mutableStateOf("") }
+    // Keep separate TextFieldStates so switching away from the official URL cannot race stale text into custom input.
+    val officialUrlState = rememberTextFieldState(initialText = KaraokeModelSpec.PRIMARY_URL)
+    val customUrlState = rememberTextFieldState()
+    LaunchedEffect(customUrlState) {
+        snapshotFlow { customUrlState.text.toString() }.collect { input ->
+            // Strip line breaks from pasted URLs while keeping a fixed wrapped 3-line display box.
+            val sanitized = input.replace("\n", "").replace("\r", "")
+            if (sanitized != input) {
+                customUrlState.setTextAndPlaceCursorAtEnd(sanitized)
+            }
+        }
+    }
     var sourceMenuExpanded by remember { mutableStateOf(false) }
 
     when (val model = uiState.localModelState) {
@@ -584,21 +700,20 @@ private fun KaraokeModelSectionContent(
                 )
             }
             if (!uiState.isTransferringModel) {
-                OutlinedButton(
-                    onClick = onDeleteModel,
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = MaterialSymbolIcon("delete"),
-                        contentDescription = null,
-                        modifier = Modifier.size(ButtonDefaults.IconSize)
-                    )
-                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                    Text(text = stringResource(R.string.karaoke_model_action_delete_current))
-                }
+                RhythmDetailActionButtonFullWidth(
+                    onClick = {
+                        HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.HEAVY)
+                        onDeleteModel()
+                    },
+                    type = RhythmButtonType.Tonal,
+                    height = ActionButtonHeight,
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    icon = RhythmIcons.Delete,
+                    iconSize = 18.dp,
+                    text = stringResource(R.string.karaoke_model_action_delete_current),
+                    textStyle = MaterialTheme.typography.labelLarge
+                )
             }
         }
 
@@ -622,33 +737,67 @@ private fun KaraokeModelSectionContent(
                 KaraokeModelTransferSource.CUSTOM_URL -> R.string.karaoke_model_transfer_custom_url
                 KaraokeModelTransferSource.LOCAL_URI -> R.string.karaoke_model_transfer_local_uri
             }
-            Text(
-                text = stringResource(labelRes),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
-            )
             val total = transfer.totalBytes
-            if (total != null && total > 0L) {
-                val fraction = (transfer.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                LinearProgressIndicator(
+            val fraction = if (total != null && total > 0L) {
+                (transfer.downloadedBytes.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            } else {
+                null
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(labelRes),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (fraction != null) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "${(fraction * 100f).roundToInt()}%",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            if (fraction != null) {
+                LinearWavyProgressIndicator(
                     progress = { fraction },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
                 )
             } else {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-            OutlinedButton(
-                onClick = onCancelTransfer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    imageVector = MaterialSymbolIcon("close"),
-                    contentDescription = null,
-                    modifier = Modifier.size(ButtonDefaults.IconSize)
+                LinearWavyProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
                 )
-                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                Text(text = stringResource(R.string.karaoke_model_action_cancel))
             }
+            RhythmDetailActionButtonFullWidth(
+                onClick = {
+                    HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.MEDIUM)
+                    onCancelTransfer()
+                },
+                type = RhythmButtonType.Tonal,
+                height = ActionButtonHeight,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                icon = RhythmIcons.Close,
+                iconSize = 18.dp,
+                text = stringResource(R.string.karaoke_model_action_cancel),
+                textStyle = MaterialTheme.typography.labelLarge
+            )
         }
 
         is KaraokeModelTransferState.LastTransferFailed -> {
@@ -663,7 +812,7 @@ private fun KaraokeModelSectionContent(
     }
 
     if (!uiState.isTransferringModel) {
-        val trimmedCustomUrl = customUrlInput.trim()
+        val trimmedCustomUrl = customUrlState.text.toString().trim()
         val isCustomUrlValid = trimmedCustomUrl.startsWith("https://", ignoreCase = true) &&
             trimmedCustomUrl.length > "https://".length
 
@@ -697,34 +846,34 @@ private fun KaraokeModelSectionContent(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     val isOfficialUrl = lastUrlMode == KaraokeModelSourceMode.OFFICIAL_URL
-                    OutlinedTextField(
-                        value = if (isOfficialUrl) {
-                            KaraokeModelSpec.PRIMARY_URL
-                        } else {
-                            customUrlInput
-                        },
-                        onValueChange = { input ->
-                            if (!isOfficialUrl) {
-                                // Strip line breaks from pasted URLs while keeping a fixed wrapped 3-line display box.
-                                customUrlInput = input.replace("\n", "").replace("\r", "")
+                    RhythmGroupedInputCard(
+                        state = if (isOfficialUrl) officialUrlState else customUrlState,
+                        label = stringResource(
+                            if (isOfficialUrl) {
+                                R.string.karaoke_model_source_official_url
+                            } else {
+                                R.string.karaoke_model_source_custom_url
                             }
-                        },
+                        ),
+                        placeholder = stringResource(R.string.karaoke_model_url_hint),
+                        icon = RhythmIcons.Link,
+                        index = 0,
+                        totalCount = 1,
                         readOnly = isOfficialUrl,
-                        singleLine = false,
-                        minLines = UrlFieldFixedLines,
-                        maxLines = UrlFieldFixedLines,
+                        lineLimits = TextFieldLineLimits.MultiLine(
+                            minHeightInLines = UrlFieldFixedLines,
+                            maxHeightInLines = UrlFieldFixedLines
+                        ),
                         textStyle = MaterialTheme.typography.bodySmall,
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.karaoke_model_url_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                minLines = UrlFieldFixedLines,
-                                maxLines = UrlFieldFixedLines
-                            )
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(InputFieldCornerRadius),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        horizontalPadding = 16.dp,
+                        verticalPadding = 12.dp,
+                        fieldSpacing = 12.dp,
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Done
                     )
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                 }
             }
 
@@ -742,104 +891,149 @@ private fun KaraokeModelSectionContent(
                 }
             }
             val leadingEnabled = sourceMode != KaraokeModelSourceMode.CUSTOM_URL || isCustomUrlValid
-
-            SplitButtonLayout(
-                modifier = Modifier.fillMaxWidth(),
-                leadingButton = {
-                    SplitButtonDefaults.TonalLeadingButton(
-                        onClick = {
-                            when (sourceMode) {
-                                KaraokeModelSourceMode.OFFICIAL_URL -> onDownloadOfficial()
-                                KaraokeModelSourceMode.CUSTOM_URL -> onDownloadFromUrl(trimmedCustomUrl)
-                                KaraokeModelSourceMode.LOCAL_FILE -> onImportFile()
-                            }
-                        },
-                        enabled = leadingEnabled,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = MaterialSymbolIcon(
-                                if (sourceMode == KaraokeModelSourceMode.LOCAL_FILE) "folder" else "download"
-                            ),
-                            contentDescription = null,
-                            modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize)
-                        )
-                        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                        Text(
-                            text = stringResource(leadingLabelRes),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+            val actionType = if (uiState.isModelReady) RhythmButtonType.Tonal else RhythmButtonType.Filled
+            val trailingInteractionSource = remember { MutableInteractionSource() }
+            val isTrailingPressed by trailingInteractionSource.collectIsPressedAsState()
+            val innerCorner = ActionButtonHeight * 0.3f
+            val trailingOuterCorner by animateDpAsState(
+                targetValue = if (isTrailingPressed || sourceMenuExpanded) innerCorner else ActionButtonHeight / 2,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "karaokeModelSourceCorner"
+            )
+            val trailingContainerColor by animateColorAsState(
+                targetValue = when {
+                    sourceMenuExpanded -> MaterialTheme.colorScheme.primaryContainer
+                    actionType == RhythmButtonType.Filled -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.secondaryContainer
                 },
-                trailingButton = {
-                    Box {
-                        SplitButtonDefaults.TonalTrailingButton(
-                            checked = sourceMenuExpanded,
-                            onCheckedChange = { sourceMenuExpanded = it }
-                        ) {
-                            val menuArrowRotation by animateFloatAsState(
-                                targetValue = if (sourceMenuExpanded) 180f else 0f,
-                                label = "karaokeModelSourceMenuArrow"
-                            )
+                label = "karaokeModelSourceBg"
+            )
+            val trailingContentColor by animateColorAsState(
+                targetValue = when {
+                    sourceMenuExpanded -> MaterialTheme.colorScheme.onPrimaryContainer
+                    actionType == RhythmButtonType.Filled -> MaterialTheme.colorScheme.onPrimary
+                    else -> MaterialTheme.colorScheme.onSecondaryContainer
+                },
+                label = "karaokeModelSourceFg"
+            )
+            val menuArrowRotation by animateFloatAsState(
+                targetValue = if (sourceMenuExpanded) 180f else 0f,
+                label = "karaokeModelSourceMenuArrow"
+            )
+            val selectSourceMode: (KaraokeModelSourceMode) -> Unit = { mode ->
+                if (mode != sourceMode) {
+                    focusManager.clearFocus()
+                    if (mode != KaraokeModelSourceMode.LOCAL_FILE) {
+                        customUrlState.clearText()
+                        lastUrlMode = mode
+                    }
+                    sourceMode = mode
+                }
+                sourceMenuExpanded = false
+            }
+            val sourceMenuItems = listOf(
+                RhythmMenuItem(
+                    title = stringResource(R.string.karaoke_model_source_official_url),
+                    icon = RhythmIcons.Download,
+                    iconContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                    iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    isSelected = sourceMode == KaraokeModelSourceMode.OFFICIAL_URL,
+                    onClick = { selectSourceMode(KaraokeModelSourceMode.OFFICIAL_URL) }
+                ),
+                RhythmMenuItem(
+                    title = stringResource(R.string.karaoke_model_source_custom_url),
+                    icon = RhythmIcons.Link,
+                    iconContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    isSelected = sourceMode == KaraokeModelSourceMode.CUSTOM_URL,
+                    onClick = { selectSourceMode(KaraokeModelSourceMode.CUSTOM_URL) }
+                ),
+                RhythmMenuItem(
+                    title = stringResource(R.string.karaoke_model_source_local_file),
+                    icon = RhythmIcons.Folder,
+                    iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    isSelected = sourceMode == KaraokeModelSourceMode.LOCAL_FILE,
+                    onClick = { selectSourceMode(KaraokeModelSourceMode.LOCAL_FILE) }
+                )
+            )
+
+            RhythmGroupedButton(
+                modifier = Modifier.fillMaxWidth(),
+                size = RhythmButtonSize.Large
+            ) {
+                RhythmDetailActionButton(
+                    onClick = {
+                        HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.MEDIUM)
+                        when (sourceMode) {
+                            KaraokeModelSourceMode.OFFICIAL_URL -> onDownloadOfficial()
+                            KaraokeModelSourceMode.CUSTOM_URL -> onDownloadFromUrl(trimmedCustomUrl)
+                            KaraokeModelSourceMode.LOCAL_FILE -> onImportFile()
+                        }
+                    },
+                    type = actionType,
+                    height = ActionButtonHeight,
+                    isFirst = true,
+                    isLast = false,
+                    enabled = leadingEnabled,
+                    icon = if (sourceMode == KaraokeModelSourceMode.LOCAL_FILE) {
+                        RhythmIcons.Folder
+                    } else {
+                        RhythmIcons.Download
+                    },
+                    iconSize = 18.dp,
+                    text = stringResource(leadingLabelRes),
+                    textStyle = MaterialTheme.typography.labelLarge
+                )
+
+                Box {
+                    Surface(
+                        onClick = {
+                            HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.LIGHT)
+                            sourceMenuExpanded = !sourceMenuExpanded
+                        },
+                        interactionSource = trailingInteractionSource,
+                        shape = RoundedCornerShape(
+                            topStart = innerCorner,
+                            bottomStart = innerCorner,
+                            topEnd = trailingOuterCorner,
+                            bottomEnd = trailingOuterCorner
+                        ),
+                        color = trailingContainerColor,
+                        contentColor = trailingContentColor,
+                        modifier = Modifier
+                            .width(52.dp)
+                            .height(ActionButtonHeight)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = MaterialSymbolIcon("keyboard_arrow_down"),
+                                imageVector = RhythmIcons.ExpandMore,
                                 contentDescription = stringResource(R.string.karaoke_model_source_menu_cd),
                                 modifier = Modifier
-                                    .size(SplitButtonDefaults.TrailingIconSize)
+                                    .size(20.dp)
                                     .graphicsLayer { rotationZ = menuArrowRotation }
                             )
                         }
+                    }
 
-                        DropdownMenu(
-                            expanded = sourceMenuExpanded,
-                            onDismissRequest = { sourceMenuExpanded = false }
-                        ) {
-                            KaraokeModelSourceMode.entries.forEach { mode ->
-                                val selected = mode == sourceMode
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = stringResource(
-                                                when (mode) {
-                                                    KaraokeModelSourceMode.OFFICIAL_URL ->
-                                                        R.string.karaoke_model_source_official_url
-                                                    KaraokeModelSourceMode.CUSTOM_URL ->
-                                                        R.string.karaoke_model_source_custom_url
-                                                    KaraokeModelSourceMode.LOCAL_FILE ->
-                                                        R.string.karaoke_model_source_local_file
-                                                }
-                                            )
-                                        )
-                                    },
-                                    trailingIcon = if (selected) {
-                                        {
-                                            Icon(
-                                                imageVector = MaterialSymbolIcon("check"),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = {
-                                        if (mode != sourceMode) {
-                                            focusManager.clearFocus()
-                                            if (mode != KaraokeModelSourceMode.LOCAL_FILE) {
-                                                customUrlInput = ""
-                                                lastUrlMode = mode
-                                            }
-                                            sourceMode = mode
-                                        }
-                                        sourceMenuExpanded = false
-                                    }
-                                )
-                            }
-                        }
+                    // Match EqualizerScreen's overflow menu styling (default shadow, no stroke,
+                    // 20.dp container, RhythmGroupedMenuContent rows).
+                    DropdownMenu(
+                        expanded = sourceMenuExpanded,
+                        onDismissRequest = { sourceMenuExpanded = false },
+                        modifier = Modifier
+                            .widthIn(min = 220.dp)
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(4.dp),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        RhythmGroupedMenuContent(items = sourceMenuItems)
                     }
                 }
-            )
+            }
         }
     }
 }
@@ -956,10 +1150,18 @@ private fun mixAccessibilityStateDescription(blend: Float): String {
     }
 }
 
-private val CardCornerRadius = 20.dp
-private val MixTrackCornerSize = 12.dp
-private val MixTrackHeight = 40.dp
+private val HeaderBlendClearance = 24.dp
+private val SectionSpacing = 24.dp
+private val CardCornerRadius = 24.dp
+private val InputFieldCornerRadius = 16.dp
+private val ActionButtonHeight = 48.dp
+private val MixSliderHeight = 36.dp
+private const val MixSliderStep = 2f
 private const val UnsupportedSliderAlpha = 0.45f
+private const val ContentEntranceDelayMs = 50L
+private const val ContentEntranceAlphaDurationMs = 400
+private const val ContentEntranceOffsetDurationMs = 450
+private const val ContentEntranceOffsetPx = 30f
 private const val HighlightOverlayMaxAlpha = 0.12f
 private const val InitialHighlightDelayMs = 180L
 private const val HighlightFadeInDurationMs = 150

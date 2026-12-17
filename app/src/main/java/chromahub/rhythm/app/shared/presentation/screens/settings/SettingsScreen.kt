@@ -904,6 +904,10 @@ fun SettingsScreenWrapper(
             navController.navigate(Screen.Equalizer.route)
         } else if (route == SettingsRoutes.VIPER) {
             navController.navigate(Screen.TunerViper.route)
+        } else if (route == SettingsRoutes.KARAOKE && navController.graph.findNode(Screen.TunerKaraoke.route) != null) {
+            // Route through the NavHost like Equalizer/Viper to reuse its slide-up transition,
+            // while keeping the routeStack fallback when hosted in RhythmNavigation's root graph.
+            navController.navigate(Screen.TunerKaraoke.route)
         } else if (route == SettingsRoutes.SLEEP_TIMER) {
             showSleepTimerBottomSheet = true
         } else {
@@ -926,7 +930,7 @@ fun SettingsScreenWrapper(
                 SettingsScreen(
                     onBackClick = handleBack,
                     onNavigateTo = { route ->
-                        if (route == SettingsRoutes.RHYTHM_STATS || route == SettingsRoutes.EQUALIZER || route == SettingsRoutes.VIPER || route == SettingsRoutes.SLEEP_TIMER) {
+                        if (route == SettingsRoutes.RHYTHM_STATS || route == SettingsRoutes.EQUALIZER || route == SettingsRoutes.VIPER || route == SettingsRoutes.KARAOKE || route == SettingsRoutes.SLEEP_TIMER) {
                             onNavigateToSubsetting(route)
                         } else {
                             routeStack = listOf(route)

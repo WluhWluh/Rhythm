@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -132,6 +133,9 @@ fun RhythmGroupedInputCard(
     modifier: Modifier = Modifier,
     isSecret: Boolean = false,
     enabled: Boolean = true,
+    readOnly: Boolean = false,
+    lineLimits: TextFieldLineLimits = TextFieldLineLimits.SingleLine,
+    textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
     supportingText: String? = null,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     shape: Shape? = null,
@@ -143,15 +147,18 @@ fun RhythmGroupedInputCard(
     trailingContent: (@Composable RowScope.() -> Unit)? = null
 ) {
     var revealed by remember { mutableStateOf(false) }
+    val isEditable = enabled && !readOnly
+    val multiLineLimits = lineLimits as? TextFieldLineLimits.MultiLine
 
     val decorator = TextFieldDecorator { innerTextField ->
         Box(modifier = Modifier.fillMaxWidth()) {
             if (state.text.isEmpty() && placeholder.isNotEmpty()) {
                 Text(
                     text = placeholder,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = textStyle,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                    maxLines = 1,
+                    minLines = multiLineLimits?.minHeightInLines ?: 1,
+                    maxLines = multiLineLimits?.maxHeightInLines ?: 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -175,7 +182,7 @@ fun RhythmGroupedInputCard(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (isEditable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -183,21 +190,22 @@ fun RhythmGroupedInputCard(
                     text = label,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isEditable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                val fieldTextColor = if (enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                val fieldTextColor = when {
+                    !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    readOnly -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
                 }
                 if (isSecret) {
                     BasicSecureTextField(
                         state = state,
                         enabled = enabled,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = fieldTextColor),
+                        readOnly = readOnly,
+                        textStyle = textStyle.copy(color = fieldTextColor),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
                         textObfuscationMode = if (revealed) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
@@ -208,8 +216,9 @@ fun RhythmGroupedInputCard(
                     BasicTextField(
                         state = state,
                         enabled = enabled,
-                        lineLimits = TextFieldLineLimits.SingleLine,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = fieldTextColor),
+                        readOnly = readOnly,
+                        lineLimits = lineLimits,
+                        textStyle = textStyle.copy(color = fieldTextColor),
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = imeAction),
                         modifier = Modifier.fillMaxWidth(),
@@ -239,7 +248,7 @@ fun RhythmGroupedInputCard(
                     )
                 }
             }
-            if (enabled && state.text.isNotEmpty()) {
+            if (isEditable && state.text.isNotEmpty()) {
                 IconButton(
                     onClick = { state.clearText() },
                     modifier = Modifier.size(28.dp)

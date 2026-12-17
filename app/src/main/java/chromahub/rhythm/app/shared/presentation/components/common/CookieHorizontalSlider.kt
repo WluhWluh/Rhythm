@@ -133,7 +133,8 @@ fun CookieHorizontalSlider(
     trackThickness: Dp = Dp.Unspecified,
     thumbSize: Dp = 24.dp,
     thumbShape: Shape? = null,
-    showCenterMarker: Boolean = true
+    showCenterMarker: Boolean = true,
+    centerAnchored: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -288,38 +289,57 @@ fun CookieHorizontalSlider(
                 cornerRadius = CornerRadius(pillRadius)
             )
 
-            drawCircle(
-                color = actualActiveTrackColor,
-                radius = pillRadius,
-                center = Offset(thumbCenterX, centerY)
-            )
-
-            val activeRectWidth = thumbCenterX
-            if (activeRectWidth > 0f) {
-                val activeTrackPath = Path().apply {
-                    addRoundRect(
-                        RoundRect(
-                            rect = Rect(
-                                offset = Offset(0f, trackTop),
-                                size = Size(activeRectWidth, pillHeight)
-                            ),
-                            topLeft = CornerRadius(pillRadius),
-                            bottomLeft = CornerRadius(pillRadius),
-                            topRight = CornerRadius.Zero,
-                            bottomRight = CornerRadius.Zero
-                        )
-                    )
-                }
-                drawPath(
-                    path = activeTrackPath,
-                    color = actualActiveTrackColor
-                )
+            val hasZeroCenter = valueRange.start < 0f && valueRange.endInclusive > 0f
+            val centerMarkerX = if (hasZeroCenter) {
+                val centerFraction = ((0f - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
+                pillRadius + (centerFraction * usableTrackWidth)
+            } else {
+                0f
             }
 
-            if (showCenterMarker && valueRange.start < 0f && valueRange.endInclusive > 0f) {
-                val centerFraction = ((0f - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
-                val centerMarkerX = pillRadius + (centerFraction * usableTrackWidth)
-                val markerColor = if (thumbCenterX >= centerMarkerX) {
+            if (centerAnchored && hasZeroCenter) {
+                // Anchor the active capsule at zero so bidirectional sliders (e.g. vocal/accompaniment
+                // mix) grow outward from center rather than reading as empty on the left half.
+                val startX = min(centerMarkerX, thumbCenterX) - pillRadius
+                val spanWidth = abs(thumbCenterX - centerMarkerX) + pillHeight
+                drawRoundRect(
+                    color = actualActiveTrackColor,
+                    topLeft = Offset(startX, trackTop),
+                    size = Size(spanWidth, pillHeight),
+                    cornerRadius = CornerRadius(pillRadius)
+                )
+            } else {
+                drawCircle(
+                    color = actualActiveTrackColor,
+                    radius = pillRadius,
+                    center = Offset(thumbCenterX, centerY)
+                )
+
+                val activeRectWidth = thumbCenterX
+                if (activeRectWidth > 0f) {
+                    val activeTrackPath = Path().apply {
+                        addRoundRect(
+                            RoundRect(
+                                rect = Rect(
+                                    offset = Offset(0f, trackTop),
+                                    size = Size(activeRectWidth, pillHeight)
+                                ),
+                                topLeft = CornerRadius(pillRadius),
+                                bottomLeft = CornerRadius(pillRadius),
+                                topRight = CornerRadius.Zero,
+                                bottomRight = CornerRadius.Zero
+                            )
+                        )
+                    }
+                    drawPath(
+                        path = activeTrackPath,
+                        color = actualActiveTrackColor
+                    )
+                }
+            }
+
+            if (showCenterMarker && hasZeroCenter && (!centerAnchored || abs(thumbCenterX - centerMarkerX) > thumbRadiusPx)) {
+                val markerColor = if (centerAnchored || thumbCenterX >= centerMarkerX) {
                     actualThumbColor.copy(alpha = 0.5f)
                 } else {
                     actualActiveTrackColor.copy(alpha = 0.45f)
