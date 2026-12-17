@@ -4432,6 +4432,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                                     else -> "The player is unable to make progress during playback. The file format or encoding might be corrupted."
                                 }
                                 
+                                val songSnapshot = _currentSong.value
+                                chromahub.rhythm.app.util.diagnostics.PlaybackDiagnosticsLog.recordWatchdogStuck(
+                                    context = getApplication<Application>(),
+                                    appSettings = appSettings,
+                                    mediaId = songSnapshot?.id,
+                                    title = songSnapshot?.title,
+                                    uri = songSnapshot?.uri?.toString(),
+                                    positionMs = currentPos,
+                                    durationMs = controller.duration,
+                                    playbackState = state,
+                                    isSeeking = isSeeking.value,
+                                    noProgressDurationMs = noProgressDuration,
+                                    scenarioMessage = scenarioMessage,
+                                    engine = chromahub.rhythm.app.infrastructure.service.MediaPlaybackService
+                                        .captureActiveEngineDiagnostics()
+                                )
                                 triggerTrackCorruption(controller, scenarioMessage)
                                 break
                             }

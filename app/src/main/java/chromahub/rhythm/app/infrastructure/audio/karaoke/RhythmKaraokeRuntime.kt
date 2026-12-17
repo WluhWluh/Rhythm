@@ -22,6 +22,7 @@ import chromahub.rhythm.app.core.domain.audio.KaraokeSessionPhase
 import chromahub.rhythm.app.core.domain.audio.KaraokeUiState
 import chromahub.rhythm.app.core.domain.audio.KaraokeUnsupportedReason
 import chromahub.rhythm.app.shared.data.model.AppSettings
+import chromahub.rhythm.app.util.diagnostics.PlaybackDiagnosticsLog
 import io.github.wluhwluh.separation.core.model.CausalBand5ModelContract
 import io.github.wluhwluh.separation.core.model.HashMatchStatus
 import io.github.wluhwluh.separation.core.model.LocalModelState
@@ -84,6 +85,27 @@ class RhythmKaraokeRuntime private constructor(
             getOrCreate(context).separation.playbackHooks
 
         /**
+         * Returns a one-line diagnostic summary without lazily initializing the runtime or its
+         * underlying DataStore if Karaoke has never been touched in this process.
+         */
+        fun peekDiagnosticSummary(): String {
+            val current = instance ?: return "uninitialized"
+            val snap = current.separation.coordinator.snapshot.value
+            val ui = current.controller.state.value
+            val model = when (val m = ui.localModelState) {
+                KaraokeLocalModelState.Missing -> "Missing"
+                is KaraokeLocalModelState.Present ->
+                    "Present(${if (m.matchesPinnedHash) "pinned" else "custom"}, ${m.byteSize}B)"
+            }
+            val blend = String.format(java.util.Locale.US, "%.2f/%.2f", snap.savedBlend, snap.liveBlend)
+            return "enabled=${snap.userEnabled} | phase=${snap.sessionPhase} | " +
+                "playing=${snap.isPlaying} | offloadBlocked=${snap.isAudioOffloadBlocked} | " +
+                "blend=$blend | load=${snap.performanceLoadPercent ?: -1}% | " +
+                "unsupported=${snap.unsupportedReason} | extBlocks=${snap.externalBlockReasons} | " +
+                "model=$model"
+        }
+
+        /**
          * Tears down active playback bindings, the shared worker thread, the native inference
          * session, and the route callback when `MediaPlaybackService` is destroyed, without
          * closing the underlying DataStore or cancelling an in-flight model download.
@@ -134,7 +156,11 @@ class RhythmKaraokeRuntime private constructor(
                 onBannerEvent = KaraokeBannerNotifier::post,
                 onUnhandledExternalBlock = { reason ->
                     Log.w(TAG, "Ignoring unexpected external separation block: $reason")
-                }
+                },
+                onDiagnosticStateChanged = { signature, message ->
+                    PlaybackDiagnosticsLog.recordEventIfChanged("karaoke", signature, message)
+                },
+                onDiagnosticEvent = PlaybackDiagnosticsLog::recordEvent
             )
             // Register immediately so preemption works even if MediaPlaybackService starts before
             // MainActivity (for example via Bluetooth auto-resume or a home-screen widget).
@@ -237,6 +263,8 @@ internal class RhythmKaraokeController(
     private val onExclusivityChanged: (enabled: Boolean, holdingAudio: Boolean) -> Unit,
     private val onBannerEvent: (KaraokeBannerEvent) -> Unit,
     private val onUnhandledExternalBlock: (SeparationExternalBlockReason) -> Unit = {},
+    private val onDiagnosticStateChanged: (signature: String, message: String) -> Unit = { _, _ -> },
+    private val onDiagnosticEvent: (String) -> Unit = {},
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 ) : KaraokeController {
 
@@ -253,12 +281,23 @@ internal class RhythmKaraokeController(
 
     init {
         scope.launch {
-            snapshotFlow.collect {
+            snapshotFlow.collect { snap ->
                 syncExclusivityFromLatest()
+                // Track only coarse phase/exclusivity transitions so load% polling and slider
+                // drags do not evict earlier playback events from the breadcrumb buffer.
+                val sig = "${snap.userEnabled}|${snap.sessionPhase}|${snap.isAudioOffloadBlocked}|" +
+                    "${snap.unsupportedReason}|${snap.externalBlockReasons}"
+                onDiagnosticStateChanged(
+                    sig,
+                    "karaoke enabled=${snap.userEnabled} phase=${snap.sessionPhase} " +
+                        "offloadBlocked=${snap.isAudioOffloadBlocked} unsupported=${snap.unsupportedReason} " +
+                        "extBlocks=${snap.externalBlockReasons}"
+                )
             }
         }
         scope.launch {
             playbackEvents.collect { event ->
+                onDiagnosticEvent("karaoke event=$event")
                 val banner = toKaraokeBannerEvent(event)
                 if (banner != null) {
                     onBannerEvent(banner)

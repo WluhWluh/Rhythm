@@ -70,6 +70,16 @@ object CrashReporter {
             builder.append("Android Version: $release (API $sdkInt)\n")
             builder.append("Thread: ${thread.name}\n")
             builder.append("===============================\n\n")
+            val recentPlaybackEvents = runCatching {
+                chromahub.rhythm.app.util.diagnostics.PlaybackDiagnosticsLog.snapshotRecentEvents()
+            }.getOrDefault(emptyList())
+            if (recentPlaybackEvents.isNotEmpty()) {
+                builder.append("--- Recent Playback Events (${recentPlaybackEvents.size}/${chromahub.rhythm.app.util.diagnostics.PlaybackDiagnosticsLog.MAX_BREADCRUMBS}) ---\n")
+                for (event in recentPlaybackEvents) {
+                    builder.append(event).append('\n')
+                }
+                builder.append('\n')
+            }
             builder.append(Log.getStackTraceString(throwable))
             val crashLog = truncateCrashLog(builder.toString())
 

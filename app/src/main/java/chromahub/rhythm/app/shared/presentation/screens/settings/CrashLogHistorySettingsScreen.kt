@@ -263,7 +263,10 @@ fun CrashLogHistorySettingsScreen(onBackClick: () -> Unit, appSettings: AppSetti
                                 title = context.getString(R.string.settings_clear_all_logs),
                                 description = context.getString(R.string.settings_clear_all_logs_desc),
                                 enabled = crashLogHistory.isNotEmpty(),
-                                onClick = { appSettings.clearCrashLogHistory() }
+                                onClick = {
+                                    appSettings.clearCrashLogHistory()
+                                    chromahub.rhythm.app.util.diagnostics.PlaybackDiagnosticsLog.clearPersistedLogs(context)
+                                }
                             )
                         )
                     ),

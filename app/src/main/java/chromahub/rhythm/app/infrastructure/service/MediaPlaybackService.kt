@@ -61,6 +61,7 @@ import chromahub.rhythm.app.infrastructure.service.util.RhythmBitmapLoader
 import chromahub.rhythm.app.core.device.HiFiCapabilityChecker
 import chromahub.rhythm.app.core.device.DeviceCapabilitiesProvider
 import chromahub.rhythm.app.infrastructure.widget.WidgetUpdater
+import chromahub.rhythm.app.util.diagnostics.PlaybackDiagnosticsLog
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -292,6 +293,9 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
                 android.media.AudioManager.ACTION_HEADSET_PLUG,
                 android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY -> {
                     Log.d(TAG, "Audio routing change broadcast ($action): updating playback quality")
+                    if (action != android.bluetooth.BluetoothA2dp.ACTION_PLAYING_STATE_CHANGED) {
+                        PlaybackDiagnosticsLog.recordEvent("route broadcast=${action.substringAfterLast('.')}")
+                    }
                     updatePlaybackQuality()
                 }
             }
@@ -455,10 +459,18 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         }
 
         override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>?) {
+            val sinks = PlaybackDiagnosticsLog.formatSinkDeviceTypes(addedDevices)
+            if (sinks != "[]") {
+                PlaybackDiagnosticsLog.recordEvent("route added=$sinks")
+            }
             handleDeviceChange()
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out android.media.AudioDeviceInfo>?) {
+            val sinks = PlaybackDiagnosticsLog.formatSinkDeviceTypes(removedDevices)
+            if (sinks != "[]") {
+                PlaybackDiagnosticsLog.recordEvent("route removed=$sinks")
+            }
             handleDeviceChange()
         }
     }
@@ -471,6 +483,15 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         )
 
         var instanceForWidgetAndLyricsOnly: MediaPlaybackService? = null
+
+        internal fun captureActiveEngineDiagnostics(): PlaybackDiagnosticsLog.EngineSnapshot? {
+            val service = instanceForWidgetAndLyricsOnly ?: return null
+            return if (service::rhythmPlayerEngine.isInitialized) {
+                service.rhythmPlayerEngine.captureDiagnosticSnapshot()
+            } else {
+                null
+            }
+        }
         private val _currentPlaybackQuality = MutableStateFlow<PlaybackQualityInfo?>(null)
         val currentPlaybackQuality: StateFlow<PlaybackQualityInfo?> = _currentPlaybackQuality.asStateFlow()
         private val _streamHealthSnapshot = MutableStateFlow(StreamHealthSnapshot())
@@ -562,6 +583,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         super.onCreate()
         instanceForWidgetAndLyricsOnly = this
         Log.d(TAG, "Service created")
+        PlaybackDiagnosticsLog.recordEvent("service created")
 
         setMediaNotificationProvider(
             androidx.media3.session.DefaultMediaNotificationProvider(applicationContext).apply {
@@ -1232,6 +1254,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                PlaybackDiagnosticsLog.recordEvent("state=${PlaybackDiagnosticsLog.playbackStateName(playbackState)}")
                 if (playbackState == Player.STATE_READY && getPlayerAudioSessionId() != 0) {
                     val currentSessionId = getPlayerAudioSessionId()
                     val needsInit = !audioEffectsInitialized || currentAudioEffectsSessionId != currentSessionId
@@ -1254,6 +1277,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                PlaybackDiagnosticsLog.recordEvent(
+                    "playWhenReady=$playWhenReady reason=${PlaybackDiagnosticsLog.playWhenReadyReasonName(reason)}"
+                )
                 if (playWhenReady) {
                     cancelIdleShutdown()
                     val now = System.currentTimeMillis()
@@ -1276,6 +1302,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             }
             
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                PlaybackDiagnosticsLog.recordEvent("playing=$isPlaying pos=${player.currentPosition}ms")
                 musicHapticsController?.isPlaybackActive = isPlaying
                 SessionMarker.updateBreadcrumb(
                     applicationContext,
@@ -1330,12 +1357,18 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     return
                 }
 
+                PlaybackDiagnosticsLog.recordEvent(
+                    "track idx=${player.currentMediaItemIndex}/${player.mediaItemCount} " +
+                        "id=${mediaItem?.mediaId} reason=${PlaybackDiagnosticsLog.transitionReasonName(reason)} " +
+                        "title=${mediaItem?.mediaMetadata?.title}"
+                )
                 handleActiveTrackChanged(mediaItem, reason)
             }
             
             // NEW in Media3 1.9.0: Monitor audio capabilities changes
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 Log.d(TAG, "Audio session ID changed: $audioSessionId")
+                PlaybackDiagnosticsLog.recordEvent("session=$audioSessionId")
                 // Reinitialize audio effects with new session
                 if (audioSessionId != 0) {
                     initializeAudioEffects()
@@ -1347,6 +1380,13 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
+                if (reason != Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+                    PlaybackDiagnosticsLog.recordEvent(
+                        "discontinuity ${PlaybackDiagnosticsLog.discontinuityReasonName(reason)} " +
+                            "${oldPosition.positionMs}->${newPosition.positionMs}ms " +
+                            "idx=${oldPosition.mediaItemIndex}->${newPosition.mediaItemIndex}"
+                    )
+                }
                 if (reason == Player.DISCONTINUITY_REASON_SEEK && appSettings.broadcastStatusEnabled.value) {
                     statusBroadcaster.broadcastPlaystateChanged(
                         isPlaying = isPlaybackActiveForBroadcast(player),
@@ -1710,16 +1750,54 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
     
     private fun handlePlaybackError(error: PlaybackException) {
+        val nowMs = System.currentTimeMillis()
+        PlaybackDiagnosticsLog.recordEvent(
+            "error ${error.errorCodeName} (${error.errorCode}) msg=${error.message}",
+            nowMs
+        )
+        // Capture state before handleOffloadErrorIfApplicable or skipMissingLocalItem mutates
+        // offload flags or removes the failing item from the queue.
+        val engineSnapshot = if (::rhythmPlayerEngine.isInitialized) {
+            rhythmPlayerEngine.captureDiagnosticSnapshot()
+        } else {
+            null
+        }
+        val activePlayer = if (::player.isInitialized) player else null
+        val captured = PlaybackDiagnosticsLog.captureContext(
+            context = applicationContext,
+            appSettings = appSettings,
+            player = activePlayer,
+            engine = engineSnapshot,
+            failingIndex = activePlayer?.let { resolveErrorItemIndex(it, error) },
+            nowMs = nowMs
+        )
+
+        var offloadRetryError: Throwable? = null
         if (::rhythmPlayerEngine.isInitialized && rhythmPlayerEngine.handleOffloadErrorIfApplicable(error)) {
             try {
                 player.prepare()
                 player.playWhenReady = true
+                PlaybackDiagnosticsLog.recordPlaybackError(
+                    context = applicationContext,
+                    appSettings = appSettings,
+                    error = error,
+                    captured = captured,
+                    outcome = "offload_fallback_retry"
+                )
                 return
             } catch (e: Exception) {
                 Log.w(TAG, "Offload fallback retry failed", e)
+                offloadRetryError = e
             }
         }
-        if (skipMissingLocalItem(error)) return
+        if (skipMissingLocalItem(error)) {
+            // Keep missing-file auto-skips in the breadcrumb trail only so batch deletions do not
+            // crowd out unexpected runtime playback failures in crash_log_history.
+            PlaybackDiagnosticsLog.recordEvent(
+                "error skipped_missing ${error.errorCodeName} id=${(captured.failingTrack ?: captured.currentTrack).mediaId}"
+            )
+            return
+        }
 
         val message = when (error.errorCode) {
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ->
@@ -1735,6 +1813,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             else -> "Playback error: ${error.message}"
         }
         Log.e(TAG, "Playback error: $message", error)
+        PlaybackDiagnosticsLog.recordPlaybackError(
+            context = applicationContext,
+            appSettings = appSettings,
+            error = error,
+            captured = captured,
+            outcome = if (offloadRetryError != null) "offload_fallback_retry_failed" else "reported",
+            retryError = offloadRetryError
+        )
         
         // Prevent auto skip and looping loading on corrupted songs by pausing/stopping the player
         if (appSettings.trackErrorCheckerEnabled.value) {
@@ -2827,6 +2913,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     override fun onDestroy() {
         instanceForWidgetAndLyricsOnly = null
         Log.d(TAG, "Service being destroyed")
+        PlaybackDiagnosticsLog.recordEvent("service destroyed")
 
         // Persist final playback position and index on destroy
         if (::player.isInitialized && appSettings.queuePersistenceEnabled.value) {

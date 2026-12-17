@@ -61,6 +61,7 @@ import io.github.wluhwluh.separation.media3.playback.SourceSeparationPlaybackHoo
 import chromahub.rhythm.app.util.calculateVolumeIn
 import chromahub.rhythm.app.util.calculateVolumeOut
 import chromahub.rhythm.app.util.envelope
+import chromahub.rhythm.app.util.diagnostics.PlaybackDiagnosticsLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -694,6 +695,7 @@ class RhythmPlayerEngine(
         // Detach child Viper processor after release so it is removed from parent.childProcessors.
         oldBViper?.setParent(null)
         Log.i(TAG, "Rebuilt standby player for floatOutput=$targetFloatOutput")
+        PlaybackDiagnosticsLog.recordEvent("engine rebuildStandby float=$targetFloatOutput")
     }
 
     private fun rebuildPlayersForFloatOutput(
@@ -701,6 +703,9 @@ class RhythmPlayerEngine(
         rebuildStandby: Boolean,
         targetFloatOutput: Boolean
     ) {
+        PlaybackDiagnosticsLog.recordEvent(
+            "engine rebuildPlayers start float=$targetFloatOutput standby=$rebuildStandby"
+        )
         isRebuildingPlayers = true
         try {
             val oldPlayerA = playerA
@@ -852,6 +857,10 @@ class RhythmPlayerEngine(
                 TAG,
                 "Rebuilt player(s) for floatOutput=$targetFloatOutput " +
                     "(rebuildStandby=$rebuildStandby, items=${mediaItems.size}, pos=$currentPositionMs)"
+            )
+            PlaybackDiagnosticsLog.recordEvent(
+                "engine rebuildPlayers done float=$targetFloatOutput standby=$rebuildStandby " +
+                    "items=${mediaItems.size} pos=${currentPositionMs}ms"
             )
         } finally {
             isRebuildingPlayers = false
@@ -1516,14 +1525,24 @@ class RhythmPlayerEngine(
 
         transitionRunning = true
         _transitionRunningFlow.value = true
+        PlaybackDiagnosticsLog.recordEvent("engine transition start manual=${settings.isManualSkip}")
         transitionJob = scope.launch {
             var usedTempoSync = false
             try {
                 performOverlapTransition(settings, onTempoSyncApplied = { usedTempoSync = true })
             } catch (_: CancellationException) {
                 Log.d(TAG, "Transition cancelled before completion.")
+                PlaybackDiagnosticsLog.recordEvent("engine transition cancelled")
             } catch (e: Exception) {
                 Log.e(TAG, "Error performing transition", e)
+                PlaybackDiagnosticsLog.recordTransitionError(
+                    context = appContext,
+                    appSettings = AppSettings.getInstance(appContext),
+                    error = e,
+                    player = if (::playerA.isInitialized) playerA else null,
+                    engine = captureDiagnosticSnapshot(),
+                    transitionSummary = settings.toString()
+                )
                 resetTransitionDspState()
                 playerA.volume = userVolume
                 setPauseAtEndOfMediaItems(false)
@@ -1536,6 +1555,7 @@ class RhythmPlayerEngine(
                     transitionRunning = false
                     _transitionRunningFlow.value = false
                     transitionJob = null
+                    PlaybackDiagnosticsLog.recordEvent("engine transition end tempoSync=$usedTempoSync")
                     handleTransitionEnded(usedTempoSync)
                 }
             }
@@ -1690,6 +1710,9 @@ class RhythmPlayerEngine(
         playerBSeparationBinding = outgoingSeparationBinding
         playerAFloatOutput = incomingFloatOutput
         playerBFloatOutput = outgoingFloatOutput
+        PlaybackDiagnosticsLog.recordEvent(
+            "engine decksSwapped floatA=$playerAFloatOutput floatB=$playerBFloatOutput"
+        )
         playerAReplayGain = incomingReplayGain
         playerBReplayGain = outgoingReplayGain
         playerABassBoost = incomingBassBoost
@@ -2004,7 +2027,15 @@ class RhythmPlayerEngine(
             (!isCrossfadeEnabled && !isEqualizerEnabled && !isReplayGainEnabled &&
              !isBassBoostEnabled && !isVirtualizerEnabled && !isMonoAudioEnabled &&
              !isPlaybackRateModified && !isSkipSilenceEnabled && !isViperActive)
+        val previousOffloadRequested = lastOffloadRequested
         lastOffloadRequested = isOffloadSupported
+        if (previousOffloadRequested != isOffloadSupported) {
+            PlaybackDiagnosticsLog.recordEvent(
+                "engine offloadRequested=$isOffloadSupported " +
+                    "active=${appSettings.isAudioOffloadActive.value} " +
+                    "disabledByFailure=$isOffloadDisabledByFailure"
+            )
+        }
 
         val audioOffloadPreferences = TrackSelectionParameters.AudioOffloadPreferences.Builder()
             .setAudioOffloadMode(
@@ -2099,6 +2130,24 @@ class RhythmPlayerEngine(
     fun getStreamHealthSnapshot(): Pair<Double?, Long> =
         streamHealthTracker.driftPpm to streamHealthTracker.glitchCount
 
+    fun captureDiagnosticSnapshot(): PlaybackDiagnosticsLog.EngineSnapshot =
+        PlaybackDiagnosticsLog.buildEngineSnapshot(
+            floatA = playerAFloatOutput,
+            floatB = playerBFloatOutput,
+            rebuilding = isRebuildingPlayers,
+            transitionRunning = transitionRunning,
+            outgoingFinished = outgoingDeckFinished,
+            pendingFloatSync = pendingFloatOutputSync,
+            offloadRequested = lastOffloadRequested,
+            offloadDisabledByFailure = isOffloadDisabledByFailure,
+            viperActive = viperProcessor?.isEnabled() == true,
+            driftPpm = streamHealthTracker.driftPpm,
+            glitches = streamHealthTracker.glitchCount,
+            decoderName = getCurrentDecoderName(),
+            format = if (::playerA.isInitialized) getCurrentAudioFormat() else _currentEngineFormat.value?.format,
+            pipeline = _pipelineTelemetry.value
+        )
+
     fun handleOffloadErrorIfApplicable(error: androidx.media3.common.PlaybackException): Boolean {
         if (!lastOffloadRequested || isOffloadDisabledByFailure) return false
         val isOffloadRelated = error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED ||
@@ -2107,6 +2156,7 @@ class RhythmPlayerEngine(
             error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_OFFLOAD_WRITE_FAILED
         if (!isOffloadRelated) return false
         isOffloadDisabledByFailure = true
+        PlaybackDiagnosticsLog.recordEvent("engine offloadDisabledByFailure code=${error.errorCodeName}")
         try {
             AppSettings.getInstance(appContext).prefs.edit {
                 putString(PREF_OFFLOAD_FAILED_FINGERPRINT, Build.FINGERPRINT)
