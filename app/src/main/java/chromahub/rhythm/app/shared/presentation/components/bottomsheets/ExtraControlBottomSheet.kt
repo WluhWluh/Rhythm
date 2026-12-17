@@ -160,9 +160,12 @@ fun ExtraControlBottomSheet(
     }
 
     val secondary = MaterialTheme.colorScheme.secondaryContainer
-    val onSecondary = MaterialTheme.colorScheme.onSecondaryContainer
     val tertiary = MaterialTheme.colorScheme.tertiaryContainer
-    val onTertiary = MaterialTheme.colorScheme.onTertiaryContainer
+    // ControlGridItem draws each icon directly on surface without a tinted backing container, so
+    // use secondary/tertiary (guaranteed to contrast with surface) rather than on*Container, which
+    // Android 15 / One UI Monet palettes can invert relative to surface.
+    val onSecondary = MaterialTheme.colorScheme.secondary
+    val onTertiary = MaterialTheme.colorScheme.tertiary
 
     val actions = buildList {
         onToggleFavorite?.let { toggleFavorite ->
