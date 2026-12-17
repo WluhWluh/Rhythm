@@ -7398,11 +7398,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (songs.isNotEmpty()) {
                 val filteredSongsSet: Set<String> = filteredSongs.value.map { song: Song -> song.id }.toSet()
                 val existingSongIds: Set<String> = newPlaylist.songs.map { song: Song -> song.id }.toSet()
+                // Pre-index local song IDs once so checking streaming fallback stays O(N + M)
+                // instead of scanning _songs.value per song in the playlist batch.
+                val localSongIds = _songs.value.mapTo(HashSet(_songs.value.size)) { it.id }
                 val songsToAdd = songs.filter { song ->
-                    val isStreaming = song.uri.toString().startsWith("http://") || 
-                                      song.uri.toString().startsWith("https://") || 
+                    val isStreaming = song.uri.toString().startsWith("http://") ||
+                                      song.uri.toString().startsWith("https://") ||
                                       song.uri.toString().startsWith("streaming://") ||
-                                      _songs.value.none { it.id == song.id }
+                                      song.id !in localSongIds
                     (isStreaming || filteredSongsSet.contains(song.id)) && !existingSongIds.contains(song.id)
                 }
                 if (songsToAdd.isNotEmpty()) {
@@ -7553,6 +7556,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun addSongsToPlaylist(songs: List<Song>, playlistId: String): Pair<Int, String> {
         val filteredSongsSet: Set<String> = filteredSongs.value.map { song: Song -> song.id }.toSet()
+        // Pre-index local song IDs once outside the per-song filter to avoid O(N * M) scans.
+        val localSongIds = _songs.value.mapTo(HashSet(_songs.value.size)) { it.id }
         var successCount = 0
         var playlistName = ""
         var addedSongsList = listOf<Song>()
@@ -7567,10 +7572,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     
                     // Filter songs that are not filtered out and not already in playlist
                     val songsToAdd = songs.filter { song ->
-                        val isStreaming = song.uri.toString().startsWith("http://") || 
-                                          song.uri.toString().startsWith("https://") || 
+                        val isStreaming = song.uri.toString().startsWith("http://") ||
+                                          song.uri.toString().startsWith("https://") ||
                                           song.uri.toString().startsWith("streaming://") ||
-                                          _songs.value.none { it.id == song.id }
+                                          song.id !in localSongIds
                         (isStreaming || filteredSongsSet.contains(song.id)) && !existingSongIds.contains(song.id)
                     }
                     
@@ -9399,15 +9404,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         songs.map { it.toMediaItem() }
                     }
                     
-                    // Add items in batches to prevent ANR
-                    val batchSize = 50
-                    mediaItems.chunked(batchSize).forEach { batch ->
-                        controller.addMediaItems(batch)
-                        // Small delay between batches to keep UI responsive
-                        if (mediaItems.size > batchSize) {
-                            kotlinx.coroutines.delay(10)
-                        }
-                    }
+                    // Add all items in a single Media3 batch call (matching playQueue). Splitting
+                    // large additions into 50-item chunks multiplies onTimelineChanged, MediaSession
+                    // queue parceling, and status broadcasts quadratically across the queue.
+                    controller.addMediaItems(mediaItems)
                     
                     // If nothing is currently playing, start playback
                     if (controller.playbackState == Player.STATE_IDLE || controller.playbackState == Player.STATE_ENDED) {
@@ -9472,8 +9472,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         mediaController?.let { controller ->
             try {
                 val currentQueue = _currentQueue.value
+                val controllerCount = controller.mediaItemCount
                 
-                if (currentQueue.songs.isEmpty()) {
+                if (currentQueue.songs.isEmpty() && controllerCount == 0) {
                     Log.d(TAG, "Queue is already empty")
                     return
                 }
@@ -9484,30 +9485,31 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     ?.takeIf { it >= 0 }
 
                 val keepIndex = when {
-                    controllerCurrentIndex in currentQueue.songs.indices -> controllerCurrentIndex
-                    fallbackIndexFromSong != null -> fallbackIndexFromSong
+                    controllerCurrentIndex in 0 until controllerCount -> controllerCurrentIndex
+                    fallbackIndexFromSong != null && fallbackIndexFromSong < controllerCount -> fallbackIndexFromSong
                     else -> 0
                 }
                 
-                if (currentQueue.songs.size == 1) {
+                if (currentQueue.songs.size <= 1 && controllerCount <= 1) {
                     Log.d(TAG, "Queue has only one song, nothing to clear")
                     return
                 }
                 
-                // Remove all items except the currently playing one
-                // Remove in reverse order to maintain indices
-                for (i in (controller.mediaItemCount - 1) downTo 0) {
-                    if (i != keepIndex) {
-                        controller.removeMediaItem(i)
+                // Batch-remove items after and before keepIndex in at most two range calls instead
+                // of looping removeMediaItem(i) per item. Single-item loops trigger O(N^2)
+                // MediaSession queue rebuilds, shuffle-order clones, and status broadcasts, causing
+                // ANRs on large queues.
+                if (controllerCount > 1) {
+                    if (keepIndex + 1 < controllerCount) {
+                        controller.removeMediaItems(keepIndex + 1, controllerCount)
+                    }
+                    if (keepIndex > 0) {
+                        controller.removeMediaItems(0, keepIndex)
                     }
                 }
                 
                 // Update the queue in our state to contain only the current song
-                val currentSong = if (keepIndex in currentQueue.songs.indices) {
-                    currentQueue.songs[keepIndex]
-                } else {
-                    _currentSong.value
-                }
+                val currentSong = currentQueue.songs.getOrNull(keepIndex) ?: _currentSong.value
                 
                 val newQueue = if (currentSong != null) {
                     listOf(currentSong)
@@ -9894,11 +9896,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun getRecommendedSongs(): List<Song> {
         val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val timeSlot = (currentHour / 3) * 3
+        val allSongs = _songs.value
         
-        // Get songs frequently played in this time slot
-        val timeBasedSongs = _timeBasedPreferences.value[timeSlot]?.mapNotNull { id ->
-            _songs.value.find { it.id == id }
-        } ?: emptyList()
+        // Get songs frequently played in this time slot using an O(1) lookup map
+        val timeSlotSongIds = _timeBasedPreferences.value[timeSlot].orEmpty()
+        val timeBasedSongs = if (timeSlotSongIds.isNotEmpty()) {
+            val songsById = allSongs.associateBy { it.id }
+            timeSlotSongIds.mapNotNull { id -> songsById[id] }
+        } else {
+            emptyList()
+        }
         
         // Get songs from preferred genres
         val preferredGenres = _genrePreferences.value.entries
@@ -9907,7 +9914,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             .map { it.key }
         val preferredGenresSet = preferredGenres.map { it.lowercase() }.toSet()
         
-        val genreBasedSongs = _songs.value.filter { song ->
+        val genreBasedSongs = allSongs.filter { song ->
             GenreUtils.splitGenres(song.genre).any { it.lowercase() in preferredGenresSet }
         }
         
@@ -9934,23 +9941,27 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         
         val moodPrefs = appSettings.moodPreferences.value
         val songIds = moodPrefs[mood] ?: emptyList()
+        if (songIds.isEmpty()) return emptyList()
         
-        return songIds.mapNotNull { id ->
-            _songs.value.find { it.id == id }
-        }
+        val songsById = _songs.value.associateBy { it.id }
+        return songIds.mapNotNull { id -> songsById[id] }
     }
 
     // Enhanced recommendation methods
     fun getPersonalizedRecommendations(): List<Song> {
-        val recentArtists = _recentlyPlayed.value
+        val recentSongs = _recentlyPlayed.value
+        val recentArtists = recentSongs.asSequence()
             .map { it.artist }
             .distinct()
             .take(3)
+            .toHashSet()
+        // Pre-hash recently played songs to keep recommendation filtering O(N + R) instead of O(N * R).
+        val recentSongsSet = recentSongs.toHashSet()
         
         return _songs.value
-            .filter { song -> 
-                recentArtists.contains(song.artist) && 
-                !_recentlyPlayed.value.contains(song)
+            .filter { song ->
+                song.artist in recentArtists &&
+                song !in recentSongsSet
             }
             .shuffled()
             .take(10)
@@ -9996,11 +10007,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun initializeFromPersistence() {
         Log.d(TAG, "Initializing from persistence. Songs loaded: ${_songs.value.size}")
         try {
-            // Restore recently played
+            // Restore recently played using an O(1) lookup map instead of scanning _songs per ID
             val recentIds = appSettings.recentlyPlayed.value
             val recentSongCache = appSettings.recentlyPlayedSongCache.value
-            val recentSongs = recentIds.mapNotNull { id ->
-                _songs.value.find { it.id == id } ?: recentSongCache[id]
+            val recentSongs = if (recentIds.isNotEmpty()) {
+                val songsById = _songs.value.associateBy { it.id }
+                recentIds.mapNotNull { id ->
+                    songsById[id] ?: recentSongCache[id]
+                }
+            } else {
+                emptyList()
             }
             _recentlyPlayed.value = recentSongs
             
@@ -10219,11 +10235,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             
             Log.d(TAG, "Checking active queue for blacklisted or unwhitelisted songs. Total items: $count")
             
-            // Remove items starting from the end of the queue to keep indices stable
-            for (i in count - 1 downTo 0) {
+            // Pre-index library songs once and coalesce contiguous removals into descending batch
+            // ranges so removing many filtered tracks avoids O(N * M) scans and O(N^2) IPC storms.
+            val songsById = _songs.value.associateBy { it.id }
+            val indicesToRemove = ArrayList<Int>()
+            for (i in 0 until count) {
                 val mediaItem = controller.getMediaItemAt(i)
                 val songId = mediaItem.mediaId
-                val song = _songs.value.find { it.id == songId }
+                val song = songsById[songId]
                 val songPath = song?.path ?: if (song?.uri?.scheme == "file") song.uri.path else getPathFromUriCached(song?.uri ?: android.net.Uri.EMPTY)
                 
                 var shouldInclude = true
@@ -10244,13 +10263,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 
                 if (!shouldInclude) {
-                    controller.removeMediaItem(i)
-                    Log.d(TAG, "Removed blacklisted/unwhitelisted song from active queue: $songId at index $i")
+                    indicesToRemove.add(i)
                 }
             }
             
-            // Re-sync local representation
-            syncQueueWithMediaController()
+            if (indicesToRemove.isNotEmpty()) {
+                val removalRanges = QueueUtils.coalesceRemovalRanges(indicesToRemove)
+                for (range in removalRanges) {
+                    controller.removeMediaItems(range.first, range.last + 1)
+                }
+                Log.d(
+                    TAG,
+                    "Removed ${indicesToRemove.size} blacklisted/unwhitelisted song(s) from active queue in ${removalRanges.size} batch(es)"
+                )
+                // Re-sync local representation
+                syncQueueWithMediaController()
+            }
         }
     }
 

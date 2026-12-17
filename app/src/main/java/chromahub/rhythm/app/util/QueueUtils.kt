@@ -158,6 +158,36 @@ object QueueUtils {
         currentIndex: Int,
         originalOrder: List<Song>
     ): List<Song> = restoreQueueOrderOnShuffleDisable(currentSongs, currentIndex, originalOrder) { it.id }
+
+    /**
+     * Coalesces arbitrary queue indices into descending, non-overlapping inclusive ranges
+     * so callers can issue minimal back-to-front `removeMediaItems(first, last + 1)` batch calls
+     * instead of one IPC/timeline mutation per item.
+     */
+    fun coalesceRemovalRanges(indicesToRemove: Iterable<Int>): List<IntRange> {
+        val sortedDescending = indicesToRemove.asSequence()
+            .filter { it >= 0 }
+            .distinct()
+            .sortedDescending()
+            .toList()
+        if (sortedDescending.isEmpty()) return emptyList()
+
+        val ranges = ArrayList<IntRange>()
+        var rangeStart = sortedDescending[0]
+        var rangeEnd = sortedDescending[0]
+        for (i in 1 until sortedDescending.size) {
+            val idx = sortedDescending[i]
+            if (idx == rangeStart - 1) {
+                rangeStart = idx
+            } else {
+                ranges.add(rangeStart..rangeEnd)
+                rangeStart = idx
+                rangeEnd = idx
+            }
+        }
+        ranges.add(rangeStart..rangeEnd)
+        return ranges
+    }
 }
 
 /**
@@ -178,13 +208,21 @@ class QueueEntryKeyTracker<T>(private val idSelector: (T) -> String) {
     private var currentEntries = listOf<QueueEntry<T>>()
 
     fun sync(items: List<T>): List<QueueEntry<T>> {
-        val pool = currentEntries.toMutableList()
+        // Bucket existing entries by ID in FIFO queues so syncing runs in O(N) instead of
+        // O(N^2) linear scans + ArrayList.removeAt shifts on large queues, while preserving
+        // exact duplicate-ID entryId matching order.
+        val poolByKey = HashMap<String, ArrayDeque<QueueEntry<T>>>(currentEntries.size)
+        for (entry in currentEntries) {
+            val key = idSelector(entry.item)
+            poolByKey.getOrPut(key) { ArrayDeque() }.addLast(entry)
+        }
+
         val result = ArrayList<QueueEntry<T>>(items.size)
         for (item in items) {
             val key = idSelector(item)
-            val idx = pool.indexOfFirst { idSelector(it.item) == key }
-            if (idx >= 0) {
-                val matched = pool.removeAt(idx)
+            val bucket = poolByKey[key]
+            val matched = if (bucket != null && bucket.isNotEmpty()) bucket.removeFirst() else null
+            if (matched != null) {
                 result.add(matched.copy(item = item))
             } else {
                 result.add(QueueEntry(entryId = nextEntryId++, item = item))

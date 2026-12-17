@@ -80,6 +80,79 @@ object FullPlayerRuntimePolicy {
 }
 
 /**
+ * Outcome of releasing a vertical drag gesture on the collapsed player sheet.
+ */
+enum class CollapsedSheetDragAction {
+    EXPAND,
+    DISMISS,
+    SETTLE_COLLAPSED
+}
+
+/**
+ * Pure vertical drag and dismiss rules for [RhythmPlayerSheet].
+ *
+ * Centralizing the thresholds prevents downward flicks mid-expand or during a collapse spring
+ * from mis-triggering [CollapsedSheetDragAction.DISMISS] (which stops playback and clears the queue),
+ * and ensures the sheet respects the user's mini-player swipe-to-dismiss setting.
+ */
+object PlayerSheetGesturePolicy {
+
+    const val EXPAND_OFFSET_FRACTION = 0.7f
+    const val EXPAND_FLING_VELOCITY_PX_PER_SEC = -1000f
+    const val DISMISS_FLING_VELOCITY_PX_PER_SEC = 1000f
+
+    fun clampDragOffset(
+        candidateOffset: Float,
+        expandedOffset: Float,
+        collapsedOffset: Float,
+        screenHeightPx: Float,
+        isExpanded: Boolean,
+        canSwipeDismissMiniPlayer: Boolean
+    ): Float {
+        // Only allow dragging below collapsedOffset when starting from the collapsed mini-player
+        // and the user has enabled mini-player swipe-to-dismiss.
+        val maxOffset = if (!isExpanded && canSwipeDismissMiniPlayer) {
+            screenHeightPx
+        } else {
+            collapsedOffset
+        }.coerceAtLeast(expandedOffset)
+        return candidateOffset.coerceIn(expandedOffset, maxOffset)
+    }
+
+    fun resolveCollapsedDragAction(
+        currentOffset: Float,
+        dragStartOffset: Float,
+        collapsedOffset: Float,
+        velocityPxPerSec: Float,
+        canSwipeDismissMiniPlayer: Boolean,
+        dismissDistancePx: Float,
+        velocityDismissMinOffsetPx: Float,
+        dismissStartTolerancePx: Float
+    ): CollapsedSheetDragAction {
+        // Require the gesture to begin near the resting mini-player position and actually travel
+        // below collapsedOffset before dismissing. Without these guards, flicking downward to
+        // cancel a partial expand or flicking while a collapse animation is still settling
+        // triggers a destructive queue clear.
+        val startedNearCollapsed = dragStartOffset >= collapsedOffset - dismissStartTolerancePx
+        val draggedPastDismissDistance = currentOffset > collapsedOffset + dismissDistancePx
+        val flungPastCollapsed = velocityPxPerSec > DISMISS_FLING_VELOCITY_PX_PER_SEC &&
+            currentOffset > collapsedOffset + velocityDismissMinOffsetPx
+
+        if (canSwipeDismissMiniPlayer && startedNearCollapsed && (draggedPastDismissDistance || flungPastCollapsed)) {
+            return CollapsedSheetDragAction.DISMISS
+        }
+
+        if (currentOffset < collapsedOffset * EXPAND_OFFSET_FRACTION ||
+            velocityPxPerSec < EXPAND_FLING_VELOCITY_PX_PER_SEC
+        ) {
+            return CollapsedSheetDragAction.EXPAND
+        }
+
+        return CollapsedSheetDragAction.SETTLE_COLLAPSED
+    }
+}
+
+/**
  * Bounded LRU cache of Compose [ComposeRenderEffect] blur instances keyed by quantized
  * blur radius in pixels, avoiding native RenderEffect allocations during sheet drags.
  */

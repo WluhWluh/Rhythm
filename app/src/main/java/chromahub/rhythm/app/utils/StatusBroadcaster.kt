@@ -7,9 +7,10 @@ package chromahub.rhythm.app.utils
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.util.Log
 import chromahub.rhythm.app.shared.data.model.Song
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 /**
  * StatusBroadcaster handles broadcasting playback status to third-party apps
@@ -33,6 +34,40 @@ class StatusBroadcaster(private val context: Context) {
         val queueSize: Int,
         val queuePosition: Int
     )
+
+    /**
+     * Bounded-TTL cache for PackageManager broadcast receiver discovery so rapid playback
+     * state and queue transitions do not repeat synchronous PMS queries on every event.
+     */
+    internal class TargetPackageCache(
+        private val ttlMs: Long = TARGET_PACKAGE_CACHE_TTL_MS,
+        private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+    ) {
+        private data class CachedEntry(
+            val packages: List<String>,
+            val expiresAtMs: Long
+        )
+
+        private val entries = ConcurrentHashMap<String, CachedEntry>()
+
+        fun getOrResolve(action: String, resolver: () -> List<String>): List<String> {
+            val now = clockMs()
+            val existing = entries[action]
+            if (existing != null && now < existing.expiresAtMs) {
+                return existing.packages
+            }
+            val resolved = resolver()
+            entries[action] = CachedEntry(
+                packages = resolved,
+                expiresAtMs = now + ttlMs.coerceAtLeast(0L)
+            )
+            return resolved
+        }
+
+        fun clear() {
+            entries.clear()
+        }
+    }
 
     companion object {
         private const val TAG = "StatusBroadcaster"
@@ -58,6 +93,15 @@ class StatusBroadcaster(private val context: Context) {
 
         private const val DEFAULT_BLUETOOTH_LYRIC_LINE = "No lyrics"
         private const val DEFAULT_PACKAGE_NAME = "chromahub.rhythm.app"
+        internal const val TARGET_PACKAGE_CACHE_TTL_MS = 60_000L
+
+        // Shared single-threaded daemon executor and target-package cache across service and
+        // ViewModel StatusBroadcaster instances: keeps AMS/PMS Binder IPC off the main thread
+        // while preserving strict FIFO delivery order for META/PLAYSTATE/QUEUE broadcasts.
+        private val broadcastExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "rhythm-status-broadcaster").apply { isDaemon = true }
+        }
+        private val sharedTargetPackageCache = TargetPackageCache()
 
         internal val KNOWN_COMPATIBLE_RECEIVER_PACKAGES = listOf(
             "org.kustom.widget",
@@ -149,24 +193,44 @@ class StatusBroadcaster(private val context: Context) {
     }
 
     private fun dispatchStatusBroadcast(baseIntent: Intent) {
+        val appContext = context.applicationContext ?: context
         val ownPackage = resolvedAppPackageName()
-        // Implicit broadcast for dynamically registered in-memory receivers (e.g. live KWGT service).
-        context.sendBroadcast(Intent(baseIntent).apply { setPackage(null) })
-
-        // Explicit package delivery guarantees manifest-registered receivers still wake on Android 8+.
-        val action = baseIntent.action ?: return
-        val targetPackages = collectTargetPackages(action, ownPackage)
-        for (targetPackage in targetPackages) {
-            runCatching {
-                context.sendBroadcast(Intent(baseIntent).apply { setPackage(targetPackage) })
-            }.onFailure { e ->
-                Log.w(TAG, "Failed explicit broadcast to $targetPackage for $action", e)
-            }
+        val intentCopy = Intent(baseIntent)
+        // Offload both target-package resolution (PackageManager IPC) and sendBroadcast (AMS IPC)
+        // onto a serialized daemon worker so playback callbacks on the main thread never block.
+        broadcastExecutor.execute {
+            deliverStatusBroadcast(appContext, intentCopy, ownPackage)
         }
     }
 
-    private fun collectTargetPackages(action: String, ownPackage: String): List<String> {
-        val pm = runCatching { context.packageManager }.getOrNull() ?: return emptyList()
+    private fun deliverStatusBroadcast(appContext: Context, baseIntent: Intent, ownPackage: String) {
+        try {
+            // Implicit broadcast for dynamically registered in-memory receivers (e.g. live KWGT service).
+            appContext.sendBroadcast(Intent(baseIntent).apply { setPackage(null) })
+
+            // Explicit package delivery guarantees manifest-registered receivers still wake on Android 8+.
+            val action = baseIntent.action ?: return
+            val targetPackages = sharedTargetPackageCache.getOrResolve(action) {
+                collectTargetPackages(appContext, action, ownPackage)
+            }
+            for (targetPackage in targetPackages) {
+                runCatching {
+                    appContext.sendBroadcast(Intent(baseIntent).apply { setPackage(targetPackage) })
+                }.onFailure { e ->
+                    Log.w(TAG, "Failed explicit broadcast to $targetPackage for $action", e)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error delivering status broadcast for ${baseIntent.action}", e)
+        }
+    }
+
+    private fun collectTargetPackages(
+        appContext: Context,
+        action: String,
+        ownPackage: String
+    ): List<String> {
+        val pm = runCatching { appContext.packageManager }.getOrNull() ?: return emptyList()
         val candidates = ArrayList<String>()
 
         try {

@@ -287,6 +287,9 @@ fun QueueBottomSheet(
 
     val keyTracker = remember { QueueEntryKeyTracker<Song> { it.id } }
     var localQueueEntries by remember { mutableStateOf(keyTracker.sync(queue)) }
+    // Track the exact list reference already synced during initial composition so the initial
+    // LaunchedEffect(queue) pass does not immediately run a redundant second sync.
+    var lastSyncedQueueRef by remember { mutableStateOf<List<Song>?>(queue) }
     var reorderHandleInUse by remember { mutableStateOf(false) }
     var pendingReorderExpectedIds by remember { mutableStateOf<List<String>?>(null) }
     var pendingReorderGraceUpdates by remember { mutableIntStateOf(0) }
@@ -302,15 +305,18 @@ fun QueueBottomSheet(
                 pendingReorderExpectedIds = null
                 pendingReorderGraceUpdates = 0
                 localQueueEntries = keyTracker.sync(queue)
+                lastSyncedQueueRef = queue
             } else if (pendingReorderGraceUpdates > 0) {
                 pendingReorderGraceUpdates -= 1
             } else {
                 pendingReorderExpectedIds = null
                 pendingReorderGraceUpdates = 0
                 localQueueEntries = keyTracker.sync(queue)
+                lastSyncedQueueRef = queue
             }
-        } else {
+        } else if (queue !== lastSyncedQueueRef || localQueueEntries.size != queue.size) {
             localQueueEntries = keyTracker.sync(queue)
+            lastSyncedQueueRef = queue
         }
     }
 
@@ -324,10 +330,23 @@ fun QueueBottomSheet(
         onRemoveSongAtIndex(position)
     }
 
+    val lazyListState = rememberLazyListState()
+
     LaunchedEffect(clearRequested) {
         if (clearRequested) {
-            for (entry in localQueueEntries) {
-                removingQueueKeys["entry_${entry.entryId}"] = true
+            // Only mark currently visible song rows for exit animation rather than writing every
+            // entry of a large queue into SnapshotStateMap on the main thread.
+            val visibleSongKeys = lazyListState.layoutInfo.visibleItemsInfo
+                .mapNotNull { it.key as? String }
+                .filter { it.startsWith("entry_") }
+            if (visibleSongKeys.isNotEmpty()) {
+                for (key in visibleSongKeys) {
+                    removingQueueKeys[key] = true
+                }
+            } else {
+                for (entry in localQueueEntries.take(24)) {
+                    removingQueueKeys["entry_${entry.entryId}"] = true
+                }
             }
             if (localQueueEntries.isNotEmpty()) {
                 delay(280)
@@ -337,8 +356,6 @@ fun QueueBottomSheet(
             clearRequested = false
         }
     }
-
-    val lazyListState = rememberLazyListState()
 
     RhythmAdaptiveModalSheet(
         adaptiveType = SheetAdaptiveType.WIDE_DIALOG,

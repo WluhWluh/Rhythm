@@ -1233,9 +1233,8 @@ private fun MaterialPlayerEffects(
         }
     }
 
-    LaunchedEffect(Unit) {
-        onRefreshDevices()
-    }
+    // On-demand audio device monitoring is owned by RhythmPlayerSheet and scoped to
+    // isExpanded so pre-warming MaterialPlayerScreen while collapsed does not poll forever.
 
     LaunchedEffect(location) {
         if (location != null && location.id != "speaker") {
@@ -1249,12 +1248,6 @@ private fun MaterialPlayerEffects(
                     uiState.showAutoEQSuggestion = true
                 }
             }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            onStopDeviceMonitoring()
         }
     }
 

@@ -563,4 +563,52 @@ class QueueReorderTest {
         )
         assertEquals(0, targetStayingAt0)
     }
+
+    @Test
+    fun testCoalesceRemovalRangesMergesContiguousAndSortsDescending() {
+        assertEquals(emptyList<IntRange>(), QueueUtils.coalesceRemovalRanges(emptyList()))
+        assertEquals(emptyList<IntRange>(), QueueUtils.coalesceRemovalRanges(listOf(-3, -1)))
+
+        val ranges = QueueUtils.coalesceRemovalRanges(listOf(5, 3, 2, 1, 8, 7, 7, -1, 10))
+        assertEquals(listOf(10..10, 7..8, 5..5, 1..3), ranges)
+
+        // Simulate back-to-front Player.removeMediaItems(first, last + 1) on a 12-item queue.
+        val simulatedQueue = (0..11).toMutableList()
+        for (range in ranges) {
+            simulatedQueue.subList(range.first, range.last + 1).clear()
+        }
+        assertEquals(listOf(0, 4, 6, 9, 11), simulatedQueue)
+    }
+
+    @Test
+    fun testKeyTrackerPreservesFifoDuplicateIdsAcrossLargeQueueSync() {
+        val tracker = QueueEntryKeyTracker<DummySong> { it.id }
+        val initialSongs = (0 until 2_000).map { index ->
+            // Every 10th song shares a duplicate ID to exercise multi-entry buckets.
+            val id = if (index % 10 == 0) "dup_${index / 100}" else "song_$index"
+            DummySong(id = id, title = "Track $index")
+        }
+
+        val initialEntries = tracker.sync(initialSongs)
+        assertEquals(2_000, initialEntries.size)
+        assertEquals(2_000, initialEntries.map { it.entryId }.toSet().size)
+
+        // Keep the first occurrence of dup_0 and drop index 10 (its second occurrence),
+        // then append one brand-new dup_0 at the end.
+        val firstDup0Id = initialEntries[0].entryId
+        val thirdDup0Id = initialEntries[20].entryId
+        val updatedSongs = initialSongs.filterIndexed { index, _ -> index != 10 } +
+            DummySong(id = "dup_0", title = "Track appended")
+
+        val syncedEntries = tracker.sync(updatedSongs)
+        assertEquals(2_000, syncedEntries.size)
+        assertEquals(firstDup0Id, syncedEntries[0].entryId)
+        // Because FIFO buckets match existing entries in order, the second occurrence in updatedSongs
+        // (originally index 20) receives the next pooled entryId for dup_0 (originally index 10),
+        // and all 10 original dup_0 entryIds are reused before allocating a fresh one.
+        val originalDup0EntryIds = initialEntries.filter { it.item.id == "dup_0" }.map { it.entryId }
+        val syncedDup0EntryIds = syncedEntries.filter { it.item.id == "dup_0" }.map { it.entryId }
+        assertEquals(originalDup0EntryIds, syncedDup0EntryIds)
+        assertTrue(thirdDup0Id in syncedDup0EntryIds)
+    }
 }

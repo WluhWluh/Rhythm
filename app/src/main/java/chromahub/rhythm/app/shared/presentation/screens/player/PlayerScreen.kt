@@ -395,9 +395,8 @@ fun PlayerScreen(
             }
         }
 
-        LaunchedEffect(Unit) {
-            onRefreshDevices()
-        }
+        // On-demand audio device monitoring is owned by RhythmPlayerSheet and scoped to
+        // isExpanded so pre-warming PlayerScreen while collapsed does not poll in the background.
 
         ExpressivePlayerScreen(
             song = song,

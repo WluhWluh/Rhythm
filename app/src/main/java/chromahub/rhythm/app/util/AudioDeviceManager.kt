@@ -59,6 +59,11 @@ class AudioDeviceManager(private val context: Context) {
         const val DEVICE_BLUETOOTH_PREFIX = "bt_"
         const val DEVICE_USB_PREFIX = "usb_"
 
+        // Coalesce burst lifecycle refreshes (e.g. onStart + onResume + onWindowFocusChanged)
+        // and passive polls without throttling real hardware plug/unplug callbacks.
+        internal const val MIN_PASSIVE_REFRESH_INTERVAL_MS = 1_500L
+        internal const val MIN_FORCED_BURST_INTERVAL_MS = 250L
+
         internal fun classifyDeviceType(deviceId: String): String = when {
             deviceId == DEVICE_SPEAKER -> "Speaker"
             deviceId == DEVICE_WIRED_HEADSET -> "Wired Headset"
@@ -70,20 +75,57 @@ class AudioDeviceManager(private val context: Context) {
     
     // Add a flag to track if the device was manually selected by the user
     private var isManuallySelected = false
+    private var lastRefreshElapsedMs: Long = Long.MIN_VALUE
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     
     // Receiver for audio becoming noisy events
     private val audioNoisyReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
             if (intent?.action == android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
                 Log.d(TAG, "Audio becoming noisy - refreshing devices")
-                // When audio routing changes (e.g., headphones unplugged), refresh devices
-                refreshDevices()
+                // When audio routing changes (e.g., headphones unplugged), refresh devices immediately
+                refreshDevices(bypassThrottle = true)
             }
+        }
+    }
+
+    // Stored callback reference so cleanup() can unregister it cleanly.
+    private val audioDeviceCallback = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            addedDevices?.let { devices ->
+                for (device in devices) {
+                    if (device.isSink && recentlyDisconnectedDeviceTypes.remove(device.type)) {
+                        val deviceName = when (device.type) {
+                            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth"
+                            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Wired"
+                            else -> "Audio"
+                        }
+                        Log.d(TAG, "Device reconnected: $deviceName (type=${device.type})")
+                        _deviceReconnected.tryEmit(deviceName)
+                    }
+                }
+            }
+            refreshDevices(bypassThrottle = true)
+        }
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            removedDevices?.let { devices ->
+                for (device in devices) {
+                    if (device.isSink && device.type != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                        recentlyDisconnectedDeviceTypes.add(device.type)
+                        Log.d(TAG, "Device disconnected: type=${device.type}")
+                    }
+                }
+            }
+            // Clear stale entries after 5 minutes
+            mainHandler.postDelayed({
+                recentlyDisconnectedDeviceTypes.clear()
+            }, 5 * 60 * 1000L)
+            refreshDevices(bypassThrottle = true)
         }
     }
     
     init {
-        refreshDevices()
+        refreshDevices(bypassThrottle = true)
         
         // Register for audio becoming noisy broadcasts (e.g., headphones unplugged)
         try {
@@ -94,39 +136,7 @@ class AudioDeviceManager(private val context: Context) {
         }
         
         // Register AudioDeviceCallback for reactive device change detection (API 23+)
-        audioManager.registerAudioDeviceCallback(object : android.media.AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                addedDevices?.let { devices ->
-                    for (device in devices) {
-                        if (device.isSink && recentlyDisconnectedDeviceTypes.remove(device.type)) {
-                            val deviceName = when (device.type) {
-                                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth"
-                                AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Wired"
-                                else -> "Audio"
-                            }
-                            Log.d(TAG, "Device reconnected: $deviceName (type=${device.type})")
-                            _deviceReconnected.tryEmit(deviceName)
-                        }
-                    }
-                }
-                refreshDevices()
-            }
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                removedDevices?.let { devices ->
-                    for (device in devices) {
-                        if (device.isSink && device.type != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                            recentlyDisconnectedDeviceTypes.add(device.type)
-                            Log.d(TAG, "Device disconnected: type=${device.type}")
-                        }
-                    }
-                }
-                // Clear stale entries after 5 minutes
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    recentlyDisconnectedDeviceTypes.clear()
-                }, 5 * 60 * 1000L)
-                refreshDevices()
-            }
-        }, android.os.Handler(android.os.Looper.getMainLooper()))
+        audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
     }
     
     /**
@@ -190,11 +200,23 @@ class AudioDeviceManager(private val context: Context) {
     /**
      * Refresh the list of available audio devices
      */
-    fun refreshDevices(force: Boolean = false) {
+    fun refreshDevices(force: Boolean = false, bypassThrottle: Boolean = false) {
         if (force) {
             isManuallySelected = false
         }
+        val nowMs = System.nanoTime() / 1_000_000L
+        if (!bypassThrottle && lastRefreshElapsedMs != Long.MIN_VALUE && _availableDevices.value.isNotEmpty()) {
+            val minIntervalMs = if (force) MIN_FORCED_BURST_INTERVAL_MS else MIN_PASSIVE_REFRESH_INTERVAL_MS
+            if (nowMs - lastRefreshElapsedMs < minIntervalMs) {
+                return
+            }
+        }
+        lastRefreshElapsedMs = nowMs
+
         try {
+            // Snapshot output devices once per refresh pass instead of querying AudioManager
+            // 6-7 times across wired, Bluetooth, USB, and active-route helpers on the main thread.
+            val outputDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
             val devices = mutableListOf<PlaybackLocation>()
             
             // Always add speaker
@@ -208,7 +230,7 @@ class AudioDeviceManager(private val context: Context) {
             
             // Check for wired headset
             try {
-                if (isWiredHeadsetConnected()) {
+                if (isWiredHeadsetConnected(outputDevices)) {
                     devices.add(
                         PlaybackLocation(
                             id = DEVICE_WIRED_HEADSET,
@@ -223,7 +245,7 @@ class AudioDeviceManager(private val context: Context) {
             
             // Add Bluetooth devices
             try {
-                val bluetoothDevices = getConnectedBluetoothDevices()
+                val bluetoothDevices = getConnectedBluetoothDevices(outputDevices)
                 if (bluetoothDevices.isNotEmpty()) {
                     bluetoothDevices.forEach { (name, address) ->
                         devices.add(
@@ -240,7 +262,7 @@ class AudioDeviceManager(private val context: Context) {
             }
 
             try {
-                val usbDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter {
+                val usbDevices = outputDevices.filter {
                     (it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY) && it.isSink
                 }
                 for (usb in usbDevices) {
@@ -267,12 +289,12 @@ class AudioDeviceManager(private val context: Context) {
                 _availableDevices.value = devices
                 
                 // Handle current device selection
-                updateCurrentDeviceAfterRefresh(devices)
+                updateCurrentDeviceAfterRefresh(devices, outputDevices)
             } else {
                 // Even if the device list hasn't changed, we should check if the active device has changed
                 if (!isManuallySelected || force) {
                     if (force) isManuallySelected = false
-                    detectActiveDevice(devices)
+                    detectActiveDevice(devices, outputDevices)
                 }
             }
         } catch (e: Exception) {
@@ -283,7 +305,10 @@ class AudioDeviceManager(private val context: Context) {
     /**
      * Update current device selection after refresh
      */
-    private fun updateCurrentDeviceAfterRefresh(devices: List<PlaybackLocation>) {
+    private fun updateCurrentDeviceAfterRefresh(
+        devices: List<PlaybackLocation>,
+        outputDevices: Array<AudioDeviceInfo>
+    ) {
         try {
             // Current device selection logic
             val currentDeviceId = _currentDevice.value?.id
@@ -309,7 +334,7 @@ class AudioDeviceManager(private val context: Context) {
                 }
             } else if (deviceStillAvailable) {
                 // If the current device is still available, detect which one is actually active
-                detectActiveDevice(devices)
+                detectActiveDevice(devices, outputDevices)
             } else if (_currentDevice.value == null && devices.isNotEmpty()) {
                 // If no device is selected but devices are available, select one
                 val bluetoothDevice = devices.find { it.id.startsWith(DEVICE_BLUETOOTH_PREFIX) }
@@ -337,17 +362,34 @@ class AudioDeviceManager(private val context: Context) {
     /**
      * Check if a wired headset is connected
      */
-    private fun isWiredHeadsetConnected(): Boolean {
-        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+    private fun isWiredHeadsetConnected(
+        outputDevices: Array<AudioDeviceInfo> = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    ): Boolean {
+        return outputDevices.any {
             it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
             it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+        }
+    }
+
+    /**
+     * Reads MediaRouter's selected route once per pass. MediaRouter.getInstance(context) must run
+     * on the main thread, so callers should reuse the returned RouteInfo within the same pass.
+     */
+    private fun readSelectedMediaRoute(): androidx.mediarouter.media.MediaRouter.RouteInfo? {
+        return try {
+            androidx.mediarouter.media.MediaRouter.getInstance(context).selectedRoute
+        } catch (_: Exception) {
+            null
         }
     }
     
     /**
      * Detect which audio device is actually active
      */
-    private fun detectActiveDevice(devices: List<PlaybackLocation>) {
+    private fun detectActiveDevice(
+        devices: List<PlaybackLocation>,
+        outputDevices: Array<AudioDeviceInfo> = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    ) {
         try {
             // If the device was manually selected by the user, respect that choice
             // but reset the flag after 10 seconds to allow auto-detection again
@@ -355,7 +397,7 @@ class AudioDeviceManager(private val context: Context) {
                 Log.d(TAG, "Skipping auto-detection because device was manually selected")
                 
                 // Reset the manual selection flag after 10 seconds
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                mainHandler.postDelayed({
                     Log.d(TAG, "Resetting manual selection flag")
                     isManuallySelected = false
                 }, 10000) // 10 seconds
@@ -363,19 +405,18 @@ class AudioDeviceManager(private val context: Context) {
                 return
             }
             
-            val isUsbActive = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+            val isUsbActive = outputDevices.any {
                 (it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY) && it.isSink
             }
 
+            // Read MediaRouter selectedRoute once and share it across Bluetooth and speaker checks.
+            val mediaRouterSelectedRoute = readSelectedMediaRoute()
+
             // First check if Bluetooth is active
-            val isBluetoothActive = isBluetoothActive()
+            val isBluetoothActive = isBluetoothActive(outputDevices, mediaRouterSelectedRoute)
             
             // Then check if wired headset is connected
-            val isWiredHeadsetActive = isWiredHeadsetConnected()
-
-            val mediaRouterSelectedRoute = try {
-                androidx.mediarouter.media.MediaRouter.getInstance(context).selectedRoute
-            } catch (_: Exception) { null }
+            val isWiredHeadsetActive = isWiredHeadsetConnected(outputDevices)
             
             // Determine the active device based on the checks
             val activeDevice = when {
@@ -387,7 +428,7 @@ class AudioDeviceManager(private val context: Context) {
                 }
                 isBluetoothActive -> {
                     // Try to find the actually connected Bluetooth device
-                    findActiveBluetoothDevice(devices) ?: 
+                    findActiveBluetoothDevice(devices, outputDevices, mediaRouterSelectedRoute) ?:
                     // Fallback to any Bluetooth device in our list
                     devices.find { it.id.startsWith(DEVICE_BLUETOOTH_PREFIX) }
                 }
@@ -1338,7 +1379,9 @@ class AudioDeviceManager(private val context: Context) {
      * Get a list of connected Bluetooth audio devices
      * @return List of device name and address pairs
      */
-    private fun getConnectedBluetoothDevices(): List<Pair<String, String>> {
+    private fun getConnectedBluetoothDevices(
+        outputDevices: Array<AudioDeviceInfo> = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    ): List<Pair<String, String>> {
         val devices = mutableListOf<Pair<String, String>>()
         
         try {
@@ -1372,8 +1415,7 @@ class AudioDeviceManager(private val context: Context) {
             
             // Get active Bluetooth devices from AudioManager first (more reliable for currently active devices)
             try {
-                val audioDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                val activeBluetoothDevices = audioDevices.filter { 
+                val activeBluetoothDevices = outputDevices.filter {
                     (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || 
                      it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) && 
                     it.isSink
@@ -1457,8 +1499,7 @@ class AudioDeviceManager(private val context: Context) {
             // Alternative approach using AudioManager (Android 6.0+) if we haven't found any devices yet
             if (devices.isEmpty()) {
                 try {
-                    val audioDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                    for (device in audioDevices) {
+                    for (device in outputDevices) {
                         if (device.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
                             device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
                             // For Bluetooth devices from AudioManager, we don't have the address
@@ -1574,33 +1615,25 @@ class AudioDeviceManager(private val context: Context) {
      * Check if audio is currently playing through a Bluetooth device
      */
     fun isBluetoothActive(): Boolean {
+        val outputDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        return isBluetoothActive(outputDevices, readSelectedMediaRoute())
+    }
+
+    private fun isBluetoothActive(
+        outputDevices: Array<AudioDeviceInfo>,
+        selectedRoute: androidx.mediarouter.media.MediaRouter.RouteInfo?
+    ): Boolean {
         try {
-            val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            val hasBtSink = devices.any { 
-                (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || 
-                 it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                 (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))) && 
-                it.isSink
-            }
-            if (!hasBtSink) return false
-
-            try {
-                val mediaRouter = androidx.mediarouter.media.MediaRouter.getInstance(context)
-                val selectedRoute = mediaRouter.selectedRoute
-                if (selectedRoute.isDefault) {
-                    Log.d(TAG, "Bluetooth device present, but MediaRouter selectedRoute is default speaker")
-                    return false
-                }
-            } catch (_: Exception) {}
-
-            val isA2dpOn = devices.any {
+            val hasBtSink = outputDevices.any {
                 (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
                  it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
                  (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))) &&
                 it.isSink
             }
-            if (!isA2dpOn) {
-                Log.d(TAG, "Bluetooth device present, but no active Bluetooth audio sink found")
+            if (!hasBtSink) return false
+
+            if (selectedRoute != null && selectedRoute.isDefault) {
+                Log.d(TAG, "Bluetooth device present, but MediaRouter selectedRoute is default speaker")
                 return false
             }
 
@@ -1615,7 +1648,11 @@ class AudioDeviceManager(private val context: Context) {
     /**
      * Find the specific Bluetooth device that is currently active
      */
-    private fun findActiveBluetoothDevice(devices: List<PlaybackLocation>): PlaybackLocation? {
+    private fun findActiveBluetoothDevice(
+        devices: List<PlaybackLocation>,
+        outputDevices: Array<AudioDeviceInfo> = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS),
+        selectedRoute: androidx.mediarouter.media.MediaRouter.RouteInfo? = readSelectedMediaRoute()
+    ): PlaybackLocation? {
         // Only proceed if we have Bluetooth devices in our list
         val bluetoothDevices = devices.filter { it.id.startsWith(DEVICE_BLUETOOTH_PREFIX) }
         if (bluetoothDevices.isEmpty()) {
@@ -1623,27 +1660,20 @@ class AudioDeviceManager(private val context: Context) {
         }
         
         try {
-            try {
-                val mediaRouter = androidx.mediarouter.media.MediaRouter.getInstance(context)
-                val selectedRoute = mediaRouter.selectedRoute
-                if (!selectedRoute.isDefault && selectedRoute.name.isNotBlank()) {
-                    val matchingByRouter = bluetoothDevices.find {
-                        it.name.equals(selectedRoute.name, ignoreCase = true) ||
-                        it.name.contains(selectedRoute.name, ignoreCase = true) ||
-                        selectedRoute.name.contains(it.name, ignoreCase = true)
-                    }
-                    if (matchingByRouter != null) {
-                        Log.d(TAG, "Matched active Bluetooth device via MediaRouter: ${matchingByRouter.name}")
-                        return matchingByRouter
-                    }
+            if (selectedRoute != null && !selectedRoute.isDefault && selectedRoute.name.isNotBlank()) {
+                val matchingByRouter = bluetoothDevices.find {
+                    it.name.equals(selectedRoute.name, ignoreCase = true) ||
+                    it.name.contains(selectedRoute.name, ignoreCase = true) ||
+                    selectedRoute.name.contains(it.name, ignoreCase = true)
                 }
-            } catch (_: Exception) {}
+                if (matchingByRouter != null) {
+                    Log.d(TAG, "Matched active Bluetooth device via MediaRouter: ${matchingByRouter.name}")
+                    return matchingByRouter
+                }
+            }
 
-            // For Android 6.0+ we can check the active audio devices
-            val audioDevices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            
-            // Find active Bluetooth devices
-            val activeBluetoothDevices = audioDevices.filter { 
+            // Find active Bluetooth devices from the snapshot already captured for this refresh pass.
+            val activeBluetoothDevices = outputDevices.filter {
                 (it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || 
                  it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
                  (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))) && 
@@ -1735,6 +1765,15 @@ class AudioDeviceManager(private val context: Context) {
     // Clean up when no longer needed
     fun cleanup() {
         try {
+            mainHandler.removeCallbacksAndMessages(null)
+
+            // Unregister reactive audio device callback
+            try {
+                audioManager.unregisterAudioDeviceCallback(audioDeviceCallback)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error unregistering audio device callback: ${e.message}", e)
+            }
+
             // Unregister broadcast receiver
             try {
                 context.unregisterReceiver(audioNoisyReceiver)

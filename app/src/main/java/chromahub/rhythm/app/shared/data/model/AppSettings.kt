@@ -17,8 +17,9 @@ import androidx.work.WorkManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+// Reuse the shared GsonUtils.gson singleton across all preference serialization paths instead of
+// allocating a fresh Gson instance (and reflection TypeAdapter cache) on every read/write.
 import chromahub.rhythm.app.util.GsonUtils
 import chromahub.rhythm.app.util.ArtistSeparator
 import chromahub.rhythm.app.util.StoragePathUtils
@@ -1500,7 +1501,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_SAVED_QUEUE, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<List<String>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<List<String>>() {}.type)
             } else {
                 emptyList()
             }
@@ -1520,7 +1521,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_SAVED_ORIGINAL_QUEUE, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<List<String>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<List<String>>() {}.type)
             } else {
                 emptyList()
             }
@@ -1557,7 +1558,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_SONG_LYRICS_PREFERENCES, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, String>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, String>>() {}.type)
             } else {
                 emptyMap()
             }
@@ -1572,7 +1573,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_SONG_CUSTOM_LRC_FILES, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, String>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, String>>() {}.type)
             } else {
                 emptyMap()
             }
@@ -1739,7 +1740,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_GENRE_PREFERENCES, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
             } else {
                 emptyMap()
             }
@@ -1753,7 +1754,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_TIME_BASED_PREFERENCES, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<Int, List<String>>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<Map<Int, List<String>>>() {}.type)
             } else {
                 emptyMap()
             }
@@ -1805,7 +1806,7 @@ class AppSettings private constructor(context: Context) {
             if (json.isNullOrBlank()) {
                 emptyMap()
             } else {
-                Gson().fromJson<List<RecentSongSnapshot>>(
+                GsonUtils.gson.fromJson<List<RecentSongSnapshot>>(
                     json,
                     object : TypeToken<List<RecentSongSnapshot>>() {}.type
                 )
@@ -1825,7 +1826,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_RECENTLY_PLAYED, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<List<String>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<List<String>>() {}.type)
             } else {
                 emptyList()
             }
@@ -1901,7 +1902,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_FAVORITE_GENRES, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
             } else {
                 emptyMap()
             }
@@ -1915,7 +1916,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_DAILY_LISTENING_STATS, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, Long>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, Long>>() {}.type)
             } else {
                 emptyMap()
             }
@@ -1929,7 +1930,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_WEEKLY_TOP_ARTISTS, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
             } else {
                 emptyMap()
             }
@@ -1943,7 +1944,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_MOOD_PREFERENCES, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, List<String>>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, List<String>>>() {}.type)
             } else {
                 emptyMap()
             }
@@ -1957,7 +1958,7 @@ class AppSettings private constructor(context: Context) {
         try {
             val json = prefs.getString(KEY_SONG_PLAY_COUNTS, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
             } else {
                 emptyMap()
             }
@@ -2062,7 +2063,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         try {
             val json = prefs.getString(KEY_CRASH_LOG_HISTORY, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<List<CrashLogEntry>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<List<CrashLogEntry>>() {}.type)
             } else {
                 emptyList()
             }
@@ -2394,7 +2395,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         try {
             val json = prefs.getString(KEY_BLACKLISTED_SONGS, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<List<String>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<List<String>>() {}.type)
             } else {
                 emptyList()
             }
@@ -2409,10 +2410,10 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         try {
             val json = prefs.getString(KEY_BLACKLISTED_FOLDERS, null)
             if (json != null) {
-                val rawList: List<String> = Gson().fromJson(json, object : TypeToken<List<String>>() {}.type) ?: emptyList()
+                val rawList: List<String> = GsonUtils.gson.fromJson(json, object : TypeToken<List<String>>() {}.type) ?: emptyList()
                 val sanitized = rawList.map { StoragePathUtils.sanitizeAndNormalizePath(it) }.filter { it.isNotBlank() }.distinct()
                 if (sanitized != rawList) {
-                    prefs.edit { putString(KEY_BLACKLISTED_FOLDERS, Gson().toJson(sanitized)) }
+                    prefs.edit { putString(KEY_BLACKLISTED_FOLDERS, GsonUtils.gson.toJson(sanitized)) }
                 }
                 sanitized
             } else {
@@ -2430,7 +2431,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
             val json = prefs.getString(KEY_WHITELISTED_SONGS, null)
             if (json != null) {
                 val type = object : com.google.gson.reflect.TypeToken<List<String>>() {}.type
-                Gson().fromJson(json, type) ?: emptyList()
+                GsonUtils.gson.fromJson(json, type) ?: emptyList()
             } else {
                 emptyList()
             }
@@ -2446,10 +2447,10 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
             val json = prefs.getString(KEY_WHITELISTED_FOLDERS, null)
             if (json != null) {
                 val type = object : com.google.gson.reflect.TypeToken<List<String>>() {}.type
-                val rawList: List<String> = Gson().fromJson(json, type) ?: emptyList()
+                val rawList: List<String> = GsonUtils.gson.fromJson(json, type) ?: emptyList()
                 val sanitized = rawList.map { StoragePathUtils.sanitizeAndNormalizePath(it) }.filter { it.isNotBlank() }.distinct()
                 if (sanitized != rawList) {
-                    prefs.edit { putString(KEY_WHITELISTED_FOLDERS, Gson().toJson(sanitized)) }
+                    prefs.edit { putString(KEY_WHITELISTED_FOLDERS, GsonUtils.gson.toJson(sanitized)) }
                 }
                 sanitized
             } else {
@@ -2466,7 +2467,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         try {
             val json = prefs.getString(KEY_PINNED_FOLDERS, null)
             if (json != null) {
-                Gson().fromJson(json, object : TypeToken<List<String>>() {}.type)
+                GsonUtils.gson.fromJson(json, object : TypeToken<List<String>>() {}.type)
             } else {
                 emptyList()
             }
@@ -3789,7 +3790,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     }
     
     fun setSavedQueue(songIds: List<String>) {
-        val json = Gson().toJson(songIds)
+        val json = GsonUtils.gson.toJson(songIds)
         prefs.edit { putString(KEY_SAVED_QUEUE, json) }
         _savedQueue.value = songIds
     }
@@ -3805,7 +3806,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     }
 
     fun setSavedOriginalQueue(songIds: List<String>) {
-        val json = Gson().toJson(songIds)
+        val json = GsonUtils.gson.toJson(songIds)
         prefs.edit { putString(KEY_SAVED_ORIGINAL_QUEUE, json) }
         _savedOriginalQueue.value = songIds
     }
@@ -4183,20 +4184,20 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     }
     
     fun setGenrePreferences(preferences: Map<String, Int>) {
-        val json = Gson().toJson(preferences)
+        val json = GsonUtils.gson.toJson(preferences)
         prefs.edit { putString(KEY_GENRE_PREFERENCES, json) }
         _genrePreferences.value = preferences
     }
     
     fun setTimeBasedPreferences(preferences: Map<Int, List<String>>) {
-        val json = Gson().toJson(preferences)
+        val json = GsonUtils.gson.toJson(preferences)
         prefs.edit { putString(KEY_TIME_BASED_PREFERENCES, json) }
         _timeBasedPreferences.value = preferences
     }
 
     // Recently Played Methods
     fun updateRecentlyPlayed(songIds: List<String>) {
-        val json = Gson().toJson(songIds)
+        val json = GsonUtils.gson.toJson(songIds)
         prefs.edit { putString(KEY_RECENTLY_PLAYED, json) }
         _recentlyPlayed.value = songIds
     }
@@ -4207,7 +4208,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
             .take(50)
             .map { it.toRecentSongSnapshot() }
 
-        prefs.edit { putString(KEY_RECENTLY_PLAYED_SONG_CACHE, Gson().toJson(snapshots)) }
+        prefs.edit { putString(KEY_RECENTLY_PLAYED_SONG_CACHE, GsonUtils.gson.toJson(snapshots)) }
         _recentlyPlayedSongCache.value = snapshots
             .mapNotNull { snapshot ->
                 snapshot.toSongOrNull()?.let { song -> song.id to song }
@@ -4316,32 +4317,32 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
 
     // Enhanced User Preferences Methods
     fun updateFavoriteGenres(genres: Map<String, Int>) {
-        val json = Gson().toJson(genres)
+        val json = GsonUtils.gson.toJson(genres)
         prefs.edit { putString(KEY_FAVORITE_GENRES, json) }
         _favoriteGenres.value = genres
     }
     
     fun updateDailyListeningStats(stats: Map<String, Long>) {
-        val json = Gson().toJson(stats)
+        val json = GsonUtils.gson.toJson(stats)
         prefs.edit { putString(KEY_DAILY_LISTENING_STATS, json) }
         _dailyListeningStats.value = stats
     }
     
     fun updateWeeklyTopArtists(artists: Map<String, Int>) {
-        val json = Gson().toJson(artists)
+        val json = GsonUtils.gson.toJson(artists)
         prefs.edit { putString(KEY_WEEKLY_TOP_ARTISTS, json) }
         _weeklyTopArtists.value = artists
     }
     
     fun updateMoodPreferences(preferences: Map<String, List<String>>) {
-        val json = Gson().toJson(preferences)
+        val json = GsonUtils.gson.toJson(preferences)
         prefs.edit { putString(KEY_MOOD_PREFERENCES, json) }
         _moodPreferences.value = preferences
     }
 
     // Song Play Counts Methods
     fun setSongPlayCounts(counts: Map<String, Int>) {
-        val json = Gson().toJson(counts)
+        val json = GsonUtils.gson.toJson(counts)
         prefs.edit { putString(KEY_SONG_PLAY_COUNTS, json) }
         _songPlayCounts.value = counts
     }
@@ -4554,7 +4555,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
             .distinctBy { it.timestamp to it.log.lineSequence().firstOrNull() }
             .sortedByDescending { it.timestamp }
             .take(12)
-        val json = Gson().toJson(limitedHistory)
+        val json = GsonUtils.gson.toJson(limitedHistory)
         _crashLogHistory.value = limitedHistory
         try {
             prefs.edit { putString(KEY_CRASH_LOG_HISTORY, json) }
@@ -4700,7 +4701,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         val currentList = _blacklistedSongs.value.toMutableList()
         if (!currentList.contains(songId)) {
             currentList.add(songId)
-            val json = Gson().toJson(currentList)
+            val json = GsonUtils.gson.toJson(currentList)
             prefs.edit { putString(KEY_BLACKLISTED_SONGS, json) }
             _blacklistedSongs.value = currentList
         }
@@ -4709,7 +4710,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     fun removeFromBlacklist(songId: String) {
         val currentList = _blacklistedSongs.value.toMutableList()
         if (currentList.remove(songId)) {
-            val json = Gson().toJson(currentList)
+            val json = GsonUtils.gson.toJson(currentList)
             prefs.edit { putString(KEY_BLACKLISTED_SONGS, json) }
             _blacklistedSongs.value = currentList
         }
@@ -4731,7 +4732,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         val currentList = _blacklistedFolders.value.toMutableList()
         if (!currentList.contains(normalized)) {
             currentList.add(normalized)
-            val json = Gson().toJson(currentList)
+            val json = GsonUtils.gson.toJson(currentList)
             prefs.edit { putString(KEY_BLACKLISTED_FOLDERS, json) }
             _blacklistedFolders.value = currentList
         }
@@ -4741,7 +4742,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         val normalized = StoragePathUtils.sanitizeAndNormalizePath(folderPath)
         val currentList = _blacklistedFolders.value.toMutableList()
         if (currentList.remove(normalized) || currentList.remove(folderPath)) {
-            val json = Gson().toJson(currentList)
+            val json = GsonUtils.gson.toJson(currentList)
             prefs.edit { putString(KEY_BLACKLISTED_FOLDERS, json) }
             _blacklistedFolders.value = currentList
         }
@@ -4769,7 +4770,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         // Remove folder from blacklist
         val currentFolders = _blacklistedFolders.value.toMutableList()
         if (currentFolders.remove(folderPath)) {
-            val foldersJson = Gson().toJson(currentFolders)
+            val foldersJson = GsonUtils.gson.toJson(currentFolders)
             prefs.edit { putString(KEY_BLACKLISTED_FOLDERS, foldersJson) }
             _blacklistedFolders.value = currentFolders
         }
@@ -4784,7 +4785,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         }
         
         if (songsRemoved) {
-            val songsJson = Gson().toJson(currentSongs)
+            val songsJson = GsonUtils.gson.toJson(currentSongs)
             prefs.edit { putString(KEY_BLACKLISTED_SONGS, songsJson) }
             _blacklistedSongs.value = currentSongs
         }
@@ -4795,7 +4796,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         val currentFolders = _blacklistedFolders.value.toMutableList()
         if (!currentFolders.contains(folderPath)) {
             currentFolders.add(folderPath)
-            val foldersJson = Gson().toJson(currentFolders)
+            val foldersJson = GsonUtils.gson.toJson(currentFolders)
             prefs.edit { putString(KEY_BLACKLISTED_FOLDERS, foldersJson) }
             _blacklistedFolders.value = currentFolders
         }
@@ -4805,7 +4806,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
             val currentSongs = _blacklistedSongs.value.toMutableList()
             if (!currentSongs.contains(id)) {
                 currentSongs.add(id)
-                val songsJson = Gson().toJson(currentSongs)
+                val songsJson = GsonUtils.gson.toJson(currentSongs)
                 prefs.edit { putString(KEY_BLACKLISTED_SONGS, songsJson) }
                 _blacklistedSongs.value = currentSongs
             }
@@ -4830,7 +4831,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         val currentList = _whitelistedSongs.value.toMutableList()
         if (!currentList.contains(songId)) {
             currentList.add(songId)
-            val json = Gson().toJson(currentList)
+            val json = GsonUtils.gson.toJson(currentList)
             prefs.edit { putString(KEY_WHITELISTED_SONGS, json) }
             _whitelistedSongs.value = currentList
         }
@@ -4839,7 +4840,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     fun removeFromWhitelist(songId: String) {
         val currentList = _whitelistedSongs.value.toMutableList()
         if (currentList.remove(songId)) {
-            val json = Gson().toJson(currentList)
+            val json = GsonUtils.gson.toJson(currentList)
             prefs.edit { putString(KEY_WHITELISTED_SONGS, json) }
             _whitelistedSongs.value = currentList
         }
@@ -4862,7 +4863,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         val currentList = _whitelistedFolders.value.toMutableList()
         if (!currentList.contains(normalized)) {
             currentList.add(normalized)
-            val json = Gson().toJson(currentList)
+            val json = GsonUtils.gson.toJson(currentList)
             prefs.edit { putString(KEY_WHITELISTED_FOLDERS, json) }
             _whitelistedFolders.value = currentList
             requestFullMediaRescanOnNextLaunch(reason = "whitelist_folder_added")
@@ -4873,7 +4874,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         val normalized = StoragePathUtils.sanitizeAndNormalizePath(folderPath)
         val currentList = _whitelistedFolders.value.toMutableList()
         if (currentList.remove(normalized) || currentList.remove(folderPath)) {
-            val json = Gson().toJson(currentList)
+            val json = GsonUtils.gson.toJson(currentList)
             prefs.edit { putString(KEY_WHITELISTED_FOLDERS, json) }
             _whitelistedFolders.value = currentList
             requestFullMediaRescanOnNextLaunch(reason = "whitelist_folder_removed")
@@ -4898,7 +4899,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         val currentList = _pinnedFolders.value.toMutableList()
         if (!currentList.contains(folderPath)) {
             currentList.add(folderPath)
-            val json = Gson().toJson(currentList)
+            val json = GsonUtils.gson.toJson(currentList)
             prefs.edit { putString(KEY_PINNED_FOLDERS, json) }
             _pinnedFolders.value = currentList
         }
@@ -4907,7 +4908,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     fun removeFolderFromPinned(folderPath: String) {
         val currentList = _pinnedFolders.value.toMutableList()
         if (currentList.remove(folderPath)) {
-            val json = Gson().toJson(currentList)
+            val json = GsonUtils.gson.toJson(currentList)
             prefs.edit { putString(KEY_PINNED_FOLDERS, json) }
             _pinnedFolders.value = currentList
         }
@@ -6031,33 +6032,33 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         // Enhanced User Preferences
         _favoriteGenres.value = try {
             val json = prefs.getString(KEY_FAVORITE_GENRES, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type) else emptyMap()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, Int>>() {}.type) else emptyMap()
         } catch (e: Exception) { emptyMap() }
         
         _dailyListeningStats.value = try {
             val json = prefs.getString(KEY_DAILY_LISTENING_STATS, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, Long>>() {}.type) else emptyMap()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, Long>>() {}.type) else emptyMap()
         } catch (e: Exception) { emptyMap() }
         
         _weeklyTopArtists.value = try {
             val json = prefs.getString(KEY_WEEKLY_TOP_ARTISTS, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type) else emptyMap()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, Int>>() {}.type) else emptyMap()
         } catch (e: Exception) { emptyMap() }
         
         _moodPreferences.value = try {
             val json = prefs.getString(KEY_MOOD_PREFERENCES, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, List<String>>>() {}.type) else emptyMap()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, List<String>>>() {}.type) else emptyMap()
         } catch (e: Exception) { emptyMap() }
         
         _songPlayCounts.value = try {
             val json = prefs.getString(KEY_SONG_PLAY_COUNTS, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type) else emptyMap()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, Int>>() {}.type) else emptyMap()
         } catch (e: Exception) { emptyMap() }
         
         // Recently Played
         _recentlyPlayed.value = try {
             val json = prefs.getString(KEY_RECENTLY_PLAYED, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<List<String>>() {}.type) else emptyList()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<List<String>>() {}.type) else emptyList()
         } catch (e: Exception) { emptyList() }
         _recentlyPlayedSongCache.value = loadRecentlyPlayedSongCache()
         
@@ -6128,7 +6129,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         _lastCrashLog.value = prefs.getString(KEY_LAST_CRASH_LOG, null)
         _crashLogHistory.value = try {
             val json = prefs.getString(KEY_CRASH_LOG_HISTORY, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<List<CrashLogEntry>>() {}.type) else emptyList()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<List<CrashLogEntry>>() {}.type) else emptyList()
         } catch (e: Exception) { emptyList() }
         _mainThreadStallMonitorEnabled.value = prefs.getBoolean(KEY_MAIN_THREAD_STALL_MONITOR_ENABLED, false)
         
@@ -6161,12 +6162,12 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         // Blacklisted items
         _blacklistedSongs.value = try {
             val json = prefs.getString(KEY_BLACKLISTED_SONGS, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<List<String>>() {}.type) else emptyList()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<List<String>>() {}.type) else emptyList()
         } catch (e: Exception) { emptyList() }
         
         _blacklistedFolders.value = try {
             val json = prefs.getString(KEY_BLACKLISTED_FOLDERS, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<List<String>>() {}.type) else emptyList()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<List<String>>() {}.type) else emptyList()
         } catch (e: Exception) { emptyList() }
         
         // Backup settings
@@ -6196,7 +6197,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         // Pinned Folders
         _pinnedFolders.value = try {
             val json = prefs.getString(KEY_PINNED_FOLDERS, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<List<String>>() {}.type) else emptyList()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<List<String>>() {}.type) else emptyList()
         } catch (e: Exception) { emptyList() }
         
         // Widget Settings
@@ -6275,11 +6276,11 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         _lrcRenameBehavior.value = prefs.getString(KEY_LRC_RENAME_BEHAVIOR, "ask") ?: "ask"
         _songLyricsPreferences.value = try {
             val json = prefs.getString(KEY_SONG_LYRICS_PREFERENCES, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, String>>() {}.type) else emptyMap()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, String>>() {}.type) else emptyMap()
         } catch (e: Exception) { emptyMap() }
         _songCustomLrcFiles.value = try {
             val json = prefs.getString(KEY_SONG_CUSTOM_LRC_FILES, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, String>>() {}.type) else emptyMap()
+            if (json != null) GsonUtils.gson.fromJson(json, object : TypeToken<Map<String, String>>() {}.type) else emptyMap()
         } catch (e: Exception) { emptyMap() }
 
         uiPrefs.reload()
@@ -6297,7 +6298,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
             currentPrefs[songId] = preference
         }
         _songLyricsPreferences.value = currentPrefs
-        prefs.edit { putString(KEY_SONG_LYRICS_PREFERENCES, Gson().toJson(currentPrefs)) }
+        prefs.edit { putString(KEY_SONG_LYRICS_PREFERENCES, GsonUtils.gson.toJson(currentPrefs)) }
     }
 
     fun getSongCustomLrcFile(songId: String): String? {
@@ -6312,7 +6313,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
             currentFiles[songId] = path
         }
         _songCustomLrcFiles.value = currentFiles
-        prefs.edit { putString(KEY_SONG_CUSTOM_LRC_FILES, Gson().toJson(currentFiles)) }
+        prefs.edit { putString(KEY_SONG_CUSTOM_LRC_FILES, GsonUtils.gson.toJson(currentFiles)) }
     }
 
     fun setLrcRenameBehavior(value: String) {
@@ -6410,11 +6411,11 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
                 
                 _songLyricsPreferences.value = currentPrefs
             prefs.edit {
-                putString(KEY_SONG_LYRICS_PREFERENCES, Gson().toJson(currentPrefs))
+                putString(KEY_SONG_LYRICS_PREFERENCES, GsonUtils.gson.toJson(currentPrefs))
             }
                 
                 _songCustomLrcFiles.value = currentFiles
-                prefs.edit { putString(KEY_SONG_CUSTOM_LRC_FILES, Gson().toJson(currentFiles)) }
+                prefs.edit { putString(KEY_SONG_CUSTOM_LRC_FILES, GsonUtils.gson.toJson(currentFiles)) }
             }
             true
         } catch (e: Exception) {

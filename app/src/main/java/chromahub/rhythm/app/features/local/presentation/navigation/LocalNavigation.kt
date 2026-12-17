@@ -1417,7 +1417,9 @@ private fun LocalNavigationContent(
                     RhythmPlayerSheet(
                         isExpanded = currentRoute == Screen.Player.route,
                         onExpand = {
-                            viewModel.refreshAudioDevices()
+                            // Avoid a redundant synchronous AudioManager/MediaRouter scan on the
+                            // expand gesture frame; RhythmPlayerSheet starts on-demand device
+                            // monitoring once isExpanded becomes true.
                             navController.navigate(Screen.Player.route) {
                                 launchSingleTop = true
                             }

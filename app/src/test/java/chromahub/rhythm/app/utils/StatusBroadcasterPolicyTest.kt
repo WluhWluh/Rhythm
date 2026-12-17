@@ -106,4 +106,45 @@ class StatusBroadcasterPolicyTest {
             filtered
         )
     }
+
+    @Test
+    fun targetPackageCache_reusesEntriesWithinTtlAndRefreshesAfterExpiry() {
+        var nowMs = 1_000L
+        val cache = StatusBroadcaster.TargetPackageCache(
+            ttlMs = 60_000L,
+            clockMs = { nowMs }
+        )
+
+        var metaResolveCalls = 0
+        var queueResolveCalls = 0
+
+        val firstMeta = cache.getOrResolve(StatusBroadcaster.ACTION_META_CHANGED) {
+            metaResolveCalls++
+            listOf("org.kustom.widget")
+        }
+        nowMs = 30_000L
+        val cachedMeta = cache.getOrResolve(StatusBroadcaster.ACTION_META_CHANGED) {
+            metaResolveCalls++
+            listOf("com.arn.scrobble")
+        }
+        val firstQueue = cache.getOrResolve(StatusBroadcaster.ACTION_QUEUE_CHANGED) {
+            queueResolveCalls++
+            listOf("net.dinglisch.android.taskerm")
+        }
+
+        assertEquals(listOf("org.kustom.widget"), firstMeta)
+        assertEquals(listOf("org.kustom.widget"), cachedMeta)
+        assertEquals(listOf("net.dinglisch.android.taskerm"), firstQueue)
+        assertEquals(1, metaResolveCalls)
+        assertEquals(1, queueResolveCalls)
+
+        // Once TTL elapses, resolver runs again and caches the updated result.
+        nowMs = 61_000L
+        val refreshedMeta = cache.getOrResolve(StatusBroadcaster.ACTION_META_CHANGED) {
+            metaResolveCalls++
+            listOf("org.kustom.widget", "com.arn.scrobble")
+        }
+        assertEquals(listOf("org.kustom.widget", "com.arn.scrobble"), refreshedMeta)
+        assertEquals(2, metaResolveCalls)
+    }
 }

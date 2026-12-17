@@ -119,6 +119,26 @@ fun RhythmPlayerSheet(
     val density = LocalDensity.current
     val miniPlayerThemeId by appSettings.miniPlayerThemeId.collectAsState()
     val gesturePlayerSwipeDismiss by appSettings.gesturePlayerSwipeDismiss.collectAsState()
+    val miniPlayerSwipeGestures by appSettings.miniPlayerSwipeGestures.collectAsState()
+    val miniPlayerSwipeDismiss by appSettings.miniPlayerSwipeDismiss.collectAsState()
+    val canSwipeDismissMiniPlayer = miniPlayerSwipeGestures && miniPlayerSwipeDismiss
+
+    // Only poll audio output devices while the player sheet is actually expanded.
+    // Pre-warming PlayerScreen while collapsed keeps it mounted permanently, so starting
+    // polling inside PlayerScreen's LaunchedEffect(Unit) would keep a 5s main-thread loop
+    // running forever in the background.
+    LaunchedEffect(isExpanded) {
+        if (isExpanded) {
+            onRefreshDevices()
+        } else {
+            onStopDeviceMonitoring()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            onStopDeviceMonitoring()
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier.fillMaxSize()
@@ -142,6 +162,12 @@ fun RhythmPlayerSheet(
             androidx.compose.animation.core.Animatable(if (isExpanded) expandedOffset else collapsedOffset)
         }
         var isDraggingSheet by remember { mutableStateOf(false) }
+        var dragStartOffset by remember { mutableFloatStateOf(collapsedOffset) }
+        var hasDispatchedMiniDismiss by remember { mutableStateOf(false) }
+
+        LaunchedEffect(song.id, isExpanded) {
+            hasDispatchedMiniDismiss = false
+        }
 
         LaunchedEffect(isExpanded, isDraggingSheet) {
             if (!isDraggingSheet) {
@@ -214,15 +240,32 @@ fun RhythmPlayerSheet(
             }
         }
 
+        val dismissDistancePx = with(density) { 40.dp.toPx() }
+        val velocityDismissMinOffsetPx = with(density) { 16.dp.toPx() }
+        val dismissStartTolerancePx = with(density) { 24.dp.toPx() }
+
         val dragModifier = Modifier.draggable(
             orientation = Orientation.Vertical,
             enabled = !isExpanded || gesturePlayerSwipeDismiss,
             state = rememberDraggableState { delta ->
                 isDraggingSheet = true
-                val next = (offsetAnim.value + delta).coerceIn(expandedOffset, screenHeightState.floatValue)
+                val next = PlayerSheetGesturePolicy.clampDragOffset(
+                    candidateOffset = offsetAnim.value + delta,
+                    expandedOffset = expandedOffset,
+                    collapsedOffset = collapsedOffsetState.floatValue,
+                    screenHeightPx = screenHeightState.floatValue,
+                    isExpanded = isExpanded,
+                    canSwipeDismissMiniPlayer = canSwipeDismissMiniPlayer
+                )
                 scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                     offsetAnim.snapTo(next)
                 }
+            },
+            onDragStarted = {
+                // Capture sheet position at gesture start so downward flicks begun while the
+                // collapse spring is still settling cannot masquerade as a mini-player dismiss.
+                dragStartOffset = offsetAnim.value
+                isDraggingSheet = true
             },
             onDragStopped = { velocity ->
                 val currentOffset = offsetAnim.value
@@ -234,10 +277,28 @@ fun RhythmPlayerSheet(
                     }
                 } else {
                     isDraggingSheet = false
-                    if (currentOffset > currentCollapsed + with(density) { 40.dp.toPx() } || velocity > 1000f) {
-                        onMiniPlayerDismiss()
-                    } else if (currentOffset < currentCollapsed * 0.7f || velocity < -1000f) {
-                        onExpand()
+                    when (
+                        PlayerSheetGesturePolicy.resolveCollapsedDragAction(
+                            currentOffset = currentOffset,
+                            dragStartOffset = dragStartOffset,
+                            collapsedOffset = currentCollapsed,
+                            velocityPxPerSec = velocity,
+                            canSwipeDismissMiniPlayer = canSwipeDismissMiniPlayer,
+                            dismissDistancePx = dismissDistancePx,
+                            velocityDismissMinOffsetPx = velocityDismissMinOffsetPx,
+                            dismissStartTolerancePx = dismissStartTolerancePx
+                        )
+                    ) {
+                        CollapsedSheetDragAction.DISMISS -> {
+                            // Guard against duplicate dismiss callbacks before the parent
+                            // recomposes and removes the sheet.
+                            if (!hasDispatchedMiniDismiss) {
+                                hasDispatchedMiniDismiss = true
+                                onMiniPlayerDismiss()
+                            }
+                        }
+                        CollapsedSheetDragAction.EXPAND -> onExpand()
+                        CollapsedSheetDragAction.SETTLE_COLLAPSED -> Unit
                     }
                 }
             }
