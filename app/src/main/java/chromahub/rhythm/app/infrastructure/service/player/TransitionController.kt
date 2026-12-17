@@ -133,16 +133,9 @@ class TransitionController(
         }
     }
 
-    private fun isBitPerfectActive(): Boolean = appSettings.audioRoutingMode.value == "app"
+    private fun isBitPerfectActive(): Boolean = appSettings.isBitPerfectEffective.value
 
-    private fun isOffloadEnforced(): Boolean {
-        if (!appSettings.batterySaverEnabled.value) return false
-        return when (appSettings.batterySaverMode.value) {
-            "auto" -> true
-            "manual" -> appSettings.batterySaverEnableOffload.value
-            else -> false
-        }
-    }
+    private fun isOffloadEnforced(): Boolean = appSettings.isOffloadEnforcedByLiteMode.value
 
     private fun canSchedule(player: Player = engine.masterPlayer): Boolean {
         return TransitionSchedulingPolicy.shouldSchedule(
@@ -331,7 +324,7 @@ class TransitionController(
             }
         }
         scope.launch {
-            appSettings.audioRoutingMode.collect { reevaluateSchedule() }
+            appSettings.effectiveAudioRoutingMode.collect { reevaluateSchedule() }
         }
         scope.launch {
             appSettings.batterySaverEnabled.collect { reevaluateSchedule() }

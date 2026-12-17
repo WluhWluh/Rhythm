@@ -345,13 +345,9 @@ fun EqualizerScreen(
     val isBassBoostAvailableState by viewModel.isBassBoostAvailable.collectAsState()
 
     val appSettings = remember { AppSettings.getInstance(context) }
-    val audioRoutingMode by appSettings.audioRoutingMode.collectAsState()
-    val isBitPerfectActive = audioRoutingMode == "app"
+    val isBitPerfectActive by appSettings.isBitPerfectEffective.collectAsState()
     val isAudioOffloadActive by appSettings.isAudioOffloadActive.collectAsState()
-    val batterySaverEnabled by appSettings.batterySaverEnabled.collectAsState()
-    val batterySaverMode by appSettings.batterySaverMode.collectAsState()
-    val batterySaverEnableOffload by appSettings.batterySaverEnableOffload.collectAsState()
-    val isOffloadEnforced = batterySaverEnabled && (batterySaverMode == "auto" || (batterySaverMode == "manual" && batterySaverEnableOffload))
+    val isOffloadEnforced by appSettings.isOffloadEnforcedByLiteMode.collectAsState()
 
     // Update spatialization and bass boost availability when screen is shown
     LaunchedEffect(Unit) {

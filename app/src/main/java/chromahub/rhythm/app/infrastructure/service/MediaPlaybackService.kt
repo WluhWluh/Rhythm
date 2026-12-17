@@ -620,7 +620,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
                         appSettings.playbackPrefs.musicHapticsMode,
                         appSettings.playbackPrefs.musicHapticsMuteOnExternal,
                         appSettings.playbackPrefs.musicHapticsUseSystemGenerator,
-                        appSettings.audioRoutingMode
+                        appSettings.effectiveAudioRoutingMode
                     )
                 ) { values ->
                     val enabled = values[0] as Boolean
@@ -1100,7 +1100,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     
     private fun initializePlayer() {
         // Initialize RhythmPlayerEngine for crossfade support
-        val audioRoutingMode = appSettings.audioRoutingMode.value
+        val audioRoutingMode = appSettings.effectiveAudioRoutingMode.value
         Log.d(TAG, "Initializing player (routing: $audioRoutingMode)")
         rhythmPlayerEngine = RhythmPlayerEngine(
             applicationContext,
@@ -1369,7 +1369,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         // Try to initialize audio effects (might fail if session ID not ready)
         initializeAudioEffects()
         serviceScope.launch {
-            appSettings.audioRoutingMode.drop(1).collect { routingMode ->
+            appSettings.effectiveAudioRoutingMode.drop(1).collect { routingMode ->
                 applyUsbExclusiveRoutingPreference()
                 if (routingMode == "app") {
                     Log.i(TAG, "Bit-Perfect audio routing activated: disabling audio DSP effects")
@@ -1409,7 +1409,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             ) { enabled, _, _, _, _ ->
                 enabled
             }.collect { enabled ->
-                if (appSettings.audioRoutingMode.value != "app") {
+                if (appSettings.effectiveAudioRoutingMode.value != "app") {
                     rhythmPlayerEngine.applyReplayGainSettings(enabled)
                 }
             }
@@ -1417,7 +1417,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
         serviceScope.launch {
             appSettings.skipSilenceEnabled.collect { enabled ->
-                val isBitPerfect = appSettings.audioRoutingMode.value == "app"
+                val isBitPerfect = appSettings.effectiveAudioRoutingMode.value == "app"
                 if (::rhythmPlayerEngine.isInitialized) {
                     rhythmPlayerEngine.setSkipSilenceEnabled(if (isBitPerfect) false else enabled)
                 }
@@ -1432,7 +1432,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 appSettings.equalizerBandLevels,
                 appSettings.presetsPrefs.parametricEqJson,
                 appSettings.presetsPrefs.doublePrecisionPeqEnabled,
-                appSettings.audioRoutingMode
+                appSettings.effectiveAudioRoutingMode
             ) { eqEnabled, _, _, doublePeq, routingMode ->
                 Triple(eqEnabled, doublePeq, routingMode)
             }.drop(1).collect { (eqEnabled, doublePeq, routingMode) ->
@@ -1501,7 +1501,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private fun shouldAttachPlatformEqualizer(): Boolean {
         if (!::appSettings.isInitialized) return false
         return AudioEffectsCoordinator.shouldAttachPlatformEqualizer(
-            audioRoutingMode = appSettings.audioRoutingMode.value,
+            audioRoutingMode = appSettings.effectiveAudioRoutingMode.value,
             doublePrecisionPeqEnabled = appSettings.presetsPrefs.doublePrecisionPeqEnabled.value,
             equalizerEnabled = appSettings.equalizerEnabled.value
         )
@@ -2131,7 +2131,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             deviceTypeOf = { it.type }
         )
 
-        if (appSettings.audioRoutingMode.value != "app") {
+        if (appSettings.effectiveAudioRoutingMode.value != "app") {
             clearUsbPreferredMixerAttributes(audioManager, mediaAttributes)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 BitPerfectUsbAudioOutputProvider.clearActiveStatus()
@@ -2240,7 +2240,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             return
         }
         applyUsbExclusiveRoutingPreference()
-        val isBitPerfect = appSettings.audioRoutingMode.value == "app"
+        val isBitPerfect = appSettings.effectiveAudioRoutingMode.value == "app"
 
         // Apply Replay Gain settings
         rhythmPlayerEngine.applyReplayGainSettings(if (isBitPerfect) false else appSettings.replayGain.value)
@@ -2704,13 +2704,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     private fun isCrossfadeBlockedByRouting(): Boolean {
-        if (appSettings.audioRoutingMode.value == "app") return true
-        if (!appSettings.batterySaverEnabled.value) return false
-        return when (appSettings.batterySaverMode.value) {
-            "auto" -> true
-            "manual" -> appSettings.batterySaverEnableOffload.value
-            else -> false
-        }
+        return appSettings.isBitPerfectEffective.value || appSettings.isOffloadEnforcedByLiteMode.value
     }
 
     /**
@@ -3534,7 +3528,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             val isUsb = usbDevice != null
             val isWired = wiredDevice != null && !isBt && !isUsb
 
-            val usbRoutingRequested = appSettings.audioRoutingMode.value == "app"
+            val usbRoutingRequested = appSettings.effectiveAudioRoutingMode.value == "app"
             val usbBitPerfectStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 BitPerfectUsbAudioOutputProvider.activeStatus.value
             } else {
@@ -4137,7 +4131,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         target: chromahub.rhythm.app.infrastructure.audio.peq.RhythmParametricEqAudioProcessor? = rhythmParametricEqProcessor
     ) {
         val peq = target ?: return
-        val bitPerfect = appSettings.audioRoutingMode.value == "app"
+        val bitPerfect = appSettings.effectiveAudioRoutingMode.value == "app"
         val useDoublePeq = appSettings.presetsPrefs.doublePrecisionPeqEnabled.value
         val eqEnabled = appSettings.equalizerEnabled.value && !bitPerfect && useDoublePeq
         val storedPeq = chromahub.rhythm.app.infrastructure.audio.peq.PeqSettings.fromJson(
@@ -4376,7 +4370,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
     private fun syncRhythmProcessorsFromSettings() {
         try {
-            if (appSettings.audioRoutingMode.value == "app") {
+            if (appSettings.effectiveAudioRoutingMode.value == "app") {
                 rhythmBassBoostProcessor?.setEnabled(false)
                 rhythmSpatializationProcessor?.setEnabled(false)
                 rhythmMonoAudioProcessor?.setEnabled(false)
@@ -4461,7 +4455,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     fun setEqualizerEnabled(enabled: Boolean) {
-        if (enabled && appSettings.audioRoutingMode.value == "app") {
+        if (enabled && appSettings.effectiveAudioRoutingMode.value == "app") {
             Log.i(TAG, "Cannot enable equalizer: Bit-Perfect mode is active")
             return
         }
@@ -4529,7 +4523,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             appendLine("--- Equalizer ---")
             val eqSnapshot = synchronized(equalizerHandleLock) { equalizer }
             appendLine("Equalizer object: ${if (eqSnapshot != null) "initialized (session $attachedEqualizerSessionId)" else "null"}")
-            appendLine("Should attach platform EQ: ${shouldAttachPlatformEqualizer()} (routing=${appSettings.audioRoutingMode.value}, 64-bit PEQ=${appSettings.presetsPrefs.doublePrecisionPeqEnabled.value})")
+            appendLine("Should attach platform EQ: ${shouldAttachPlatformEqualizer()} (routing=${appSettings.effectiveAudioRoutingMode.value}, 64-bit PEQ=${appSettings.presetsPrefs.doublePrecisionPeqEnabled.value})")
             eqSnapshot?.let { eq ->
                 appendLine("Enabled state: ${withEqualizerSafe("diagnostics enabled read", false) { eq.enabled }}")
                 val bandCount = withEqualizerSafe("diagnostics band count read", 0) { eq.numberOfBands.toInt() }
@@ -4598,7 +4592,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             initializeRhythmProcessors()
         }
         
-        val actualEnabled = if (appSettings.audioRoutingMode.value == "app") false else enabled
+        val actualEnabled = if (appSettings.effectiveAudioRoutingMode.value == "app") false else enabled
         rhythmBassBoostProcessor?.setEnabled(actualEnabled)
         Log.d(TAG, "Rhythm bass boost enabled: $actualEnabled (applies to next audio buffer)")
         if (::rhythmPlayerEngine.isInitialized) {
@@ -4629,7 +4623,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             initializeRhythmProcessors()
         }
         
-        val actualEnabled = if (appSettings.audioRoutingMode.value == "app") false else enabled
+        val actualEnabled = if (appSettings.effectiveAudioRoutingMode.value == "app") false else enabled
         rhythmSpatializationProcessor?.setEnabled(actualEnabled)
         virtualizerStrength = if (actualEnabled) virtualizerStrength else 0
         Log.d(TAG, "Rhythm spatialization enabled: $actualEnabled (applies to next audio buffer)")
@@ -4671,7 +4665,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             initializeRhythmProcessors()
         }
         
-        val actualEnabled = if (appSettings.audioRoutingMode.value == "app") false else enabled
+        val actualEnabled = if (appSettings.effectiveAudioRoutingMode.value == "app") false else enabled
         rhythmMonoAudioProcessor?.setEnabled(actualEnabled)
         Log.d(TAG, "Rhythm mono audio enabled: $actualEnabled (applies to next audio buffer)")
         if (::rhythmPlayerEngine.isInitialized) {

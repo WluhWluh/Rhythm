@@ -177,6 +177,8 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
     val batterySaverDisableMarquee by appSettings.batterySaverDisableMarquee.collectAsState()
     val batterySaverDisableLosslessArtwork by appSettings.batterySaverDisableLosslessArtwork.collectAsState()
     val batterySaverDisableAutoFetchArtwork by appSettings.batterySaverDisableAutoFetchArtwork.collectAsState()
+    val isKaraokeHoldingAudio by appSettings.isKaraokeSessionHoldingAudio.collectAsState()
+    val isManualOffloadPausedByKaraoke = isKaraokeHoldingAudio && batterySaverEnableOffload
 
     CollapsibleHeaderScreen(
         title = stringResource(R.string.performancesettingsscreen_performance),
@@ -222,7 +224,7 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
                         TunerAnimatedSwitch(
                             checked = batterySaverEnabled,
                             onCheckedChange = { enabled ->
-                                appSettings.setBatterySaverEnabled(enabled)
+                                appSettings.requestBatterySaverEnabled(enabled)
                             }
                         )
                     }
@@ -239,7 +241,7 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
                                 selectedIndex = if (batterySaverMode == "auto") 0 else 1,
                                 onItemClick = { index ->
                                     HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
-                                    appSettings.setBatterySaverMode(if (index == 0) "auto" else "manual")
+                                    appSettings.requestBatterySaverMode(if (index == 0) "auto" else "manual")
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -293,10 +295,18 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
                                         item = SettingItem(
                                             icon = MaterialSymbolIcon("bolt"),
                                             title = stringResource(R.string.performancesettingsscreen_enable_audio_offload),
-                                            description = context.getString(R.string.performancesettingsscreen_offload_detail),
-                                            toggleState = true,
-                                            onToggleChange = {},
-                                            enabled = false
+                                            description = if (isKaraokeHoldingAudio) {
+                                                context.getString(R.string.karaoke_paused_while_active)
+                                            } else {
+                                                context.getString(R.string.performancesettingsscreen_offload_detail)
+                                            },
+                                            toggleState = !isKaraokeHoldingAudio,
+                                            onToggleChange = { enabled ->
+                                                if (enabled && isKaraokeHoldingAudio) {
+                                                    appSettings.requestRestoreLiteModeOffload()
+                                                }
+                                            },
+                                            enabled = isKaraokeHoldingAudio
                                         )
                                     ),
                                     toMaterial3SettingsItem(
@@ -359,9 +369,13 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
                                         item = SettingItem(
                                             icon = MaterialSymbolIcon("bolt"),
                                             title = stringResource(R.string.performancesettingsscreen_enable_audio_offload),
-                                            description = context.getString(R.string.performancesettingsscreen_enable_audio_offload_desc),
-                                            toggleState = batterySaverEnableOffload,
-                                            onToggleChange = { appSettings.setBatterySaverEnableOffload(it) }
+                                            description = when {
+                                                isManualOffloadPausedByKaraoke -> context.getString(R.string.karaoke_paused_while_active)
+                                                isKaraokeHoldingAudio -> context.getString(R.string.karaoke_turns_off_when_enabled)
+                                                else -> context.getString(R.string.performancesettingsscreen_enable_audio_offload_desc)
+                                            },
+                                            toggleState = if (isKaraokeHoldingAudio) false else batterySaverEnableOffload,
+                                            onToggleChange = { appSettings.requestBatterySaverEnableOffload(it) }
                                         )
                                     ),
                                     toMaterial3SettingsItem(

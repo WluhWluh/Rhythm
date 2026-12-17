@@ -77,8 +77,7 @@ fun RhythmHapticsSettingsScreen(
     val intensity by playbackPrefs.musicHapticsIntensity.collectAsState()
     val muteOnExternal by playbackPrefs.musicHapticsMuteOnExternal.collectAsState()
     val useSystemGenerator by playbackPrefs.musicHapticsUseSystemGenerator.collectAsState()
-    val audioRoutingMode by appSettings.audioRoutingMode.collectAsState()
-    val isBitPerfect = audioRoutingMode == "app"
+    val isBitPerfect by appSettings.isBitPerfectEffective.collectAsState()
 
     val selectedMode = remember(modeName) {
         MusicHapticsMode.entries.firstOrNull { it.name == modeName } ?: MusicHapticsMode.BASS_AND_BEATS

@@ -267,8 +267,7 @@ fun PlaybackQualityBottomSheet(
             val appSettings = remember(appContext) { chromahub.rhythm.app.shared.data.model.AppSettings.getInstance(appContext) }
             val sampleRateCapHz by appSettings.playbackPrefs.sampleRateCapHz.collectAsState()
             val surroundDownmix by appSettings.playbackPrefs.surroundDownmixEnabled.collectAsState()
-            val audioRoutingMode by appSettings.audioRoutingMode.collectAsState()
-            val bitPerfectRouting = audioRoutingMode == "app"
+            val bitPerfectRouting by appSettings.isBitPerfectEffective.collectAsState()
             val equalizerEnabled by appSettings.equalizerEnabled.collectAsState()
             val floatEnabled by appSettings.audioEngineFloatOutput.collectAsState()
             val speed by appSettings.playbackSpeed.collectAsState()

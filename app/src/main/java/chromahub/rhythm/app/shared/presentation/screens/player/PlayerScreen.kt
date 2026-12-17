@@ -683,12 +683,14 @@ fun PlayerScreen(
         if (showMoreSheet) {
             val moreSheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
             val haptic = LocalHapticFeedback.current
+            val karaokeEnabled by appSettings.isKaraokeEnabled.collectAsState()
 
             ExtraControlBottomSheet(
                 onDismiss = { showMoreSheet = false },
                 sheetState = moreSheetState,
                 visibleChips = expressiveVisibleBottomActions,
                 equalizerEnabled = equalizerEnabled,
+                karaokeEnabled = karaokeEnabled,
                 sleepTimerActive = sleepTimerActive,
                 sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
                 lyrics = lyrics,
@@ -705,6 +707,14 @@ fun PlayerScreen(
                         }
                     } catch (e: Exception) {
                         android.util.Log.e("PlayerScreen", "Failed to navigate to equalizer", e)
+                    }
+                },
+                onKaraoke = {
+                    try {
+                        // Keep Screen.Player on the back stack so Back returns to the expanded player.
+                        navController.navigate(Screen.TunerKaraoke.route)
+                    } catch (e: Exception) {
+                        android.util.Log.e("PlayerScreen", "Failed to navigate to karaoke", e)
                     }
                 },
                 onSleepTimer = { showSleepTimerBottomSheet = true },

@@ -73,12 +73,8 @@ fun CrossfadeSettingsScreen(
     val crossfadeRepeatOne by appSettings.crossfadeRepeatOne.collectAsState()
     val crossfadeOnSkip by appSettings.crossfadeOnSkip.collectAsState()
     val isAudioOffloadActive by appSettings.isAudioOffloadActive.collectAsState()
-    val batterySaverEnabled by appSettings.batterySaverEnabled.collectAsState()
-    val batterySaverMode by appSettings.batterySaverMode.collectAsState()
-    val batterySaverEnableOffload by appSettings.batterySaverEnableOffload.collectAsState()
-    val isOffloadEnforced = batterySaverEnabled && (batterySaverMode == "auto" || (batterySaverMode == "manual" && batterySaverEnableOffload))
-    val audioRoutingMode by appSettings.audioRoutingMode.collectAsState()
-    val isBitPerfect = audioRoutingMode == "app"
+    val isOffloadEnforced by appSettings.isOffloadEnforcedByLiteMode.collectAsState()
+    val isBitPerfect by appSettings.isBitPerfectEffective.collectAsState()
 
     CollapsibleHeaderScreen(
         title = context.getString(R.string.settings_crossfade),

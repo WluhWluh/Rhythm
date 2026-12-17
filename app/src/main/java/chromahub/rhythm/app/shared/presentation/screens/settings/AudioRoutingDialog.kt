@@ -40,7 +40,10 @@ fun AudioRoutingDialog(
     context: Context,
     haptic: HapticFeedback
 ) {
-    val routingMode by appSettings.audioRoutingMode.collectAsState()
+    val rawRoutingMode by appSettings.audioRoutingMode.collectAsState()
+    val routingMode by appSettings.effectiveAudioRoutingMode.collectAsState()
+    val isKaraokeHoldingAudio by appSettings.isKaraokeSessionHoldingAudio.collectAsState()
+    val isBitPerfectPausedByKaraoke = isKaraokeHoldingAudio && rawRoutingMode == "app"
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
@@ -85,7 +88,11 @@ fun AudioRoutingDialog(
                     ),
                     "app" to Triple(
                         context.getString(R.string.audio_routing_app),
-                        context.getString(R.string.audio_routing_app_desc),
+                        when {
+                            isBitPerfectPausedByKaraoke -> context.getString(R.string.karaoke_paused_while_active)
+                            isKaraokeHoldingAudio -> context.getString(R.string.karaoke_turns_off_when_enabled)
+                            else -> context.getString(R.string.audio_routing_app_desc)
+                        },
                         RhythmIcons.Devices.Usb
                     ),
                     "system" to Triple(
@@ -102,7 +109,7 @@ fun AudioRoutingDialog(
                     Card(
                         onClick = {
                             HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
-                            appSettings.setAudioRoutingMode(mode)
+                            appSettings.requestAudioRoutingMode(mode)
                         },
                         colors = CardDefaults.cardColors(
                             containerColor = if (isSelected)

@@ -26,6 +26,11 @@ import chromahub.rhythm.app.worker.BackupWorker
 import chromahub.rhythm.app.worker.RhythmPulseNotificationWorker
 import chromahub.rhythm.app.worker.UpdateNotificationWorker
 import chromahub.rhythm.app.BuildConfig
+import chromahub.rhythm.app.core.domain.audio.KaraokeBannerNotifier
+import chromahub.rhythm.app.core.domain.audio.KaraokeExclusivityInput
+import chromahub.rhythm.app.core.domain.audio.KaraokeExclusivityPolicy
+import chromahub.rhythm.app.core.domain.audio.KaraokeExclusivityState
+import chromahub.rhythm.app.core.domain.audio.KaraokePreemptDecision
 import chromahub.rhythm.app.core.domain.library.LibraryTabPolicy
 import java.io.File
 import java.util.Date // Import Date for timestamp
@@ -2179,12 +2184,57 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     private val _globalMarqueeEnabled = MutableStateFlow(prefs.getBoolean(KEY_GLOBAL_MARQUEE_ENABLED, true))
     val globalMarqueeEnabled: StateFlow<Boolean> = _globalMarqueeEnabled.asStateFlow()
 
+    // In-memory Karaoke (source separation) session occupancy; never persisted so crashes or
+    // backup/restore cannot lose the user's saved Bit-Perfect, Offload, or Lite Mode preferences.
+    private val karaokeExclusivityLock = Any()
+
+    @Volatile
+    private var karaokeForceDisableHandler: (() -> Unit)? = null
+
+    private val _isKaraokeEnabled = MutableStateFlow(false)
+    val isKaraokeEnabled: StateFlow<Boolean> = _isKaraokeEnabled.asStateFlow()
+
+    private val _isKaraokeSessionHoldingAudio = MutableStateFlow(false)
+    val isKaraokeSessionHoldingAudio: StateFlow<Boolean> = _isKaraokeSessionHoldingAudio.asStateFlow()
+
+    private fun buildKaraokeExclusivityInput(): KaraokeExclusivityInput = KaraokeExclusivityInput(
+        rawAudioRoutingMode = _audioRoutingMode.value,
+        rawAudioOffloadEnabled = _audioOffloadEnabled.value,
+        batterySaverEnabled = _batterySaverEnabled.value,
+        batterySaverMode = _batterySaverMode.value,
+        batterySaverEnableOffload = _batterySaverEnableOffload.value,
+        isKaraokeEnabled = _isKaraokeEnabled.value,
+        isKaraokeSessionHoldingAudio = _isKaraokeSessionHoldingAudio.value
+    )
+
+    private fun calculateKaraokeExclusivity(): KaraokeExclusivityState =
+        KaraokeExclusivityPolicy.evaluate(buildKaraokeExclusivityInput())
+
     // Derived settings
+    private val initialExclusivity = calculateKaraokeExclusivity()
+
     private val _isHapticEnabled = MutableStateFlow(calculateIsHapticEnabled())
     val isHapticEnabled: StateFlow<Boolean> = _isHapticEnabled.asStateFlow()
 
-    private val _isAudioOffloadActive = MutableStateFlow(calculateIsAudioOffloadActive())
+    private val _isOffloadEnforcedByLiteMode = MutableStateFlow(initialExclusivity.isOffloadEnforcedByLiteMode)
+    val isOffloadEnforcedByLiteMode: StateFlow<Boolean> = _isOffloadEnforcedByLiteMode.asStateFlow()
+
+    private val _isOffloadEnforcedEffective = MutableStateFlow(initialExclusivity.isOffloadEnforcedEffective)
+    val isOffloadEnforcedEffective: StateFlow<Boolean> = _isOffloadEnforcedEffective.asStateFlow()
+
+    private val _isAudioOffloadActive = MutableStateFlow(initialExclusivity.isAudioOffloadActive)
     val isAudioOffloadActive: StateFlow<Boolean> = _isAudioOffloadActive.asStateFlow()
+
+    private val _isBatterySaverEnableOffloadEffective =
+        MutableStateFlow(initialExclusivity.isBatterySaverEnableOffloadEffective)
+    val isBatterySaverEnableOffloadEffective: StateFlow<Boolean> =
+        _isBatterySaverEnableOffloadEffective.asStateFlow()
+
+    private val _effectiveAudioRoutingMode = MutableStateFlow(initialExclusivity.effectiveAudioRoutingMode)
+    val effectiveAudioRoutingMode: StateFlow<String> = _effectiveAudioRoutingMode.asStateFlow()
+
+    private val _isBitPerfectEffective = MutableStateFlow(initialExclusivity.isBitPerfectEffective)
+    val isBitPerfectEffective: StateFlow<Boolean> = _isBitPerfectEffective.asStateFlow()
 
     private val _isMarqueeActive = MutableStateFlow(calculateIsMarqueeActive())
     val isMarqueeActive: StateFlow<Boolean> = _isMarqueeActive.asStateFlow()
@@ -2202,15 +2252,6 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         val baseHaptics = _hapticFeedbackEnabled.value
         
         return baseHaptics && !(masterEnabled && (mode == "auto" || disableHapticsInManual))
-    }
-
-    private fun calculateIsAudioOffloadActive(): Boolean {
-        val masterEnabled = _batterySaverEnabled.value
-        val mode = _batterySaverMode.value
-        val enableOffloadInManual = _batterySaverEnableOffload.value
-        val baseOffload = _audioOffloadEnabled.value
-        
-        return baseOffload || (masterEnabled && (mode == "auto" || enableOffloadInManual))
     }
 
     private fun calculateIsMarqueeActive(): Boolean {
@@ -2243,11 +2284,106 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     }
 
     fun updateDerivedSettings() {
+        val exclusivity = calculateKaraokeExclusivity()
         _isHapticEnabled.value = calculateIsHapticEnabled()
-        _isAudioOffloadActive.value = calculateIsAudioOffloadActive()
+        _isOffloadEnforcedByLiteMode.value = exclusivity.isOffloadEnforcedByLiteMode
+        _isOffloadEnforcedEffective.value = exclusivity.isOffloadEnforcedEffective
+        _isAudioOffloadActive.value = exclusivity.isAudioOffloadActive
+        _isBatterySaverEnableOffloadEffective.value = exclusivity.isBatterySaverEnableOffloadEffective
+        _effectiveAudioRoutingMode.value = exclusivity.effectiveAudioRoutingMode
+        _isBitPerfectEffective.value = exclusivity.isBitPerfectEffective
         _isMarqueeActive.value = calculateIsMarqueeActive()
         _isLosslessArtworkActive.value = calculateIsLosslessArtworkActive()
         _isAutoFetchArtworkActive.value = calculateIsAutoFetchArtworkActive()
+    }
+
+    fun setKaraokeForceDisableHandler(handler: (() -> Unit)?) {
+        karaokeForceDisableHandler = handler
+    }
+
+    fun updateKaraokeSessionState(enabled: Boolean, holdingAudio: Boolean) {
+        val banner = synchronized(karaokeExclusivityLock) {
+            val transition = KaraokeExclusivityPolicy.onKaraokeStateChanged(
+                current = buildKaraokeExclusivityInput(),
+                nextEnabled = enabled,
+                nextHoldingAudio = holdingAudio
+            )
+            if (_isKaraokeEnabled.value != transition.enabled ||
+                _isKaraokeSessionHoldingAudio.value != transition.holdingAudio
+            ) {
+                _isKaraokeEnabled.value = transition.enabled
+                _isKaraokeSessionHoldingAudio.value = transition.holdingAudio
+                updateDerivedSettings()
+            }
+            transition.banner
+        }
+        banner?.let(KaraokeBannerNotifier::post)
+    }
+
+    private inline fun runKaraokePreempt(
+        decide: (KaraokeExclusivityInput) -> KaraokePreemptDecision
+    ) {
+        val decision: KaraokePreemptDecision
+        val handler: (() -> Unit)?
+        synchronized(karaokeExclusivityLock) {
+            decision = decide(buildKaraokeExclusivityInput())
+            if (decision.shouldForceDisableKaraoke) {
+                // Clear occupancy synchronously so tapped toggles do not flicker while an active
+                // playback sink finishes draining to bypass on the next audio callback.
+                _isKaraokeEnabled.value = false
+                _isKaraokeSessionHoldingAudio.value = false
+            }
+            decision.nextRawAudioRoutingMode?.let { mode ->
+                require(mode in listOf("default", "app", "system")) { "Invalid audio routing mode: $mode" }
+                prefs.edit { putString(KEY_AUDIO_ROUTING_MODE, mode) }
+                _audioRoutingMode.value = mode
+            }
+            decision.nextRawAudioOffloadEnabled?.let { enable ->
+                prefs.edit { putBoolean(KEY_AUDIO_OFFLOAD_ENABLED, enable) }
+                _audioOffloadEnabled.value = enable
+            }
+            decision.nextBatterySaverEnabled?.let { enable ->
+                prefs.edit { putBoolean(KEY_BATTERY_SAVER_ENABLED, enable) }
+                _batterySaverEnabled.value = enable
+            }
+            decision.nextBatterySaverMode?.let { mode ->
+                prefs.edit { putString(KEY_BATTERY_SAVER_MODE, mode) }
+                _batterySaverMode.value = mode
+            }
+            decision.nextBatterySaverEnableOffload?.let { enable ->
+                prefs.edit { putBoolean(KEY_BATTERY_SAVER_ENABLE_OFFLOAD, enable) }
+                _batterySaverEnableOffload.value = enable
+            }
+            updateDerivedSettings()
+            handler = if (decision.shouldForceDisableKaraoke) karaokeForceDisableHandler else null
+        }
+        handler?.invoke()
+        decision.banner?.let(KaraokeBannerNotifier::post)
+    }
+
+    fun requestAudioRoutingMode(mode: String) {
+        require(mode in listOf("default", "app", "system")) { "Invalid audio routing mode: $mode" }
+        runKaraokePreempt { KaraokeExclusivityPolicy.requestAudioRoutingMode(it, mode) }
+    }
+
+    fun requestAudioOffloadEnabled(enable: Boolean) {
+        runKaraokePreempt { KaraokeExclusivityPolicy.requestAudioOffloadEnabled(it, enable) }
+    }
+
+    fun requestBatterySaverEnabled(enabled: Boolean) {
+        runKaraokePreempt { KaraokeExclusivityPolicy.requestBatterySaverEnabled(it, enabled) }
+    }
+
+    fun requestBatterySaverMode(mode: String) {
+        runKaraokePreempt { KaraokeExclusivityPolicy.requestBatterySaverMode(it, mode) }
+    }
+
+    fun requestBatterySaverEnableOffload(enable: Boolean) {
+        runKaraokePreempt { KaraokeExclusivityPolicy.requestBatterySaverEnableOffload(it, enable) }
+    }
+
+    fun requestRestoreLiteModeOffload() {
+        runKaraokePreempt { KaraokeExclusivityPolicy.requestRestoreLiteModeOffload(it) }
     }
     
     // Blacklisted Songs
@@ -2534,6 +2670,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         require(mode in listOf("default", "app", "system")) { "Invalid audio routing mode: $mode" }
         prefs.edit { putString(KEY_AUDIO_ROUTING_MODE, mode) }
         _audioRoutingMode.value = mode
+        updateDerivedSettings()
         Log.d("AppSettings", "Audio routing mode set to: $mode")
     }
 

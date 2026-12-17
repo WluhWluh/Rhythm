@@ -209,7 +209,9 @@ fun LabsSettingsScreen(
     var showRestartDialog by remember { mutableStateOf(false) }
     var restartDialogMessage by remember { mutableStateOf("") }
 
-    val audioRoutingMode by appSettings.audioRoutingMode.collectAsState()
+    val rawAudioRoutingMode by appSettings.audioRoutingMode.collectAsState()
+    val audioRoutingMode by appSettings.effectiveAudioRoutingMode.collectAsState()
+    val isKaraokeHoldingAudio by appSettings.isKaraokeSessionHoldingAudio.collectAsState()
     val isBitPerfect = audioRoutingMode == "app"
     var showAudioRoutingDialog by remember { mutableStateOf(false) }
 
@@ -283,9 +285,11 @@ fun LabsSettingsScreen(
                         SettingItem(
                             icon = RhythmIcons.Devices.Usb,
                             title = context.getString(R.string.settings_audio_routing_mode),
-                            description = when (audioRoutingMode) {
-                                "app" -> context.getString(R.string.audio_routing_app)
-                                "system" -> context.getString(R.string.audio_routing_system)
+                            description = when {
+                                isKaraokeHoldingAudio && rawAudioRoutingMode == "app" ->
+                                    context.getString(R.string.karaoke_bit_perfect_paused_summary)
+                                audioRoutingMode == "app" -> context.getString(R.string.audio_routing_app)
+                                audioRoutingMode == "system" -> context.getString(R.string.audio_routing_system)
                                 else -> context.getString(R.string.audio_routing_default)
                             },
                             onClick = { showAudioRoutingDialog = true },

@@ -119,6 +119,7 @@ fun ExtraControlBottomSheet(
     sheetState: SheetState,
     visibleChips: Set<String> = emptySet(),
     equalizerEnabled: Boolean,
+    karaokeEnabled: Boolean = false,
     sleepTimerActive: Boolean,
     sleepTimerRemainingSeconds: Long,
     lyrics: LyricsData?,
@@ -127,6 +128,7 @@ fun ExtraControlBottomSheet(
     onPlaybackSpeed: () -> Unit,
     onPlaybackPitch: () -> Unit = {},
     onEqualizer: () -> Unit,
+    onKaraoke: (() -> Unit)? = null,
     onSleepTimer: () -> Unit,
     onLyricsEditor: () -> Unit,
     onAlbum: () -> Unit = {},
@@ -255,6 +257,20 @@ fun ExtraControlBottomSheet(
                 onClick = {
                     HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
                     dismissAndDo { onEqualizer() }
+                }
+            ))
+        }
+
+        onKaraoke?.let { openKaraoke ->
+            add(ControlAction(
+                icon = MaterialSymbolIcon("mic_external_on", filled = true),
+                label = context.getString(R.string.settings_karaoke_title),
+                description = if (karaokeEnabled) context.getString(R.string.status_enabled) else context.getString(R.string.status_disabled),
+                containerColor = if (karaokeEnabled) tertiary else secondary,
+                iconColor = if (karaokeEnabled) onTertiary else onSecondary,
+                onClick = {
+                    HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                    dismissAndDo { openKaraoke() }
                 }
             ))
         }

@@ -108,8 +108,13 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import chromahub.rhythm.app.core.domain.audio.KaraokeBannerEvent
+import chromahub.rhythm.app.core.domain.audio.KaraokeBannerNotifier
+import chromahub.rhythm.app.infrastructure.audio.karaoke.KaraokeControllerRegistry
 import chromahub.rhythm.app.shared.data.model.ScanPhase
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmWavyProgressLoader
+import chromahub.rhythm.app.shared.presentation.components.common.TopFloatingBanner
+import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon as RhythmIcon
 import kotlin.math.abs
 import android.provider.Settings
@@ -497,25 +502,10 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
 
-                        // Show media scan loader as a small floating chip with swipe-to-dismiss at the top Center
-                        val coroutineScope = rememberCoroutineScope()
-                        val swipeOffsetX = remember { Animatable(0f) }
-                        val swipeOffsetY = remember { Animatable(0f) }
-                        val density = LocalDensity.current
-                        val swipeThresholdPx = with(density) { 80.dp.toPx() }
+                        // Ensure the Karaoke force-disable preemption handler is registered early.
+                        remember { KaraokeControllerRegistry.get(this@MainActivity) }
 
-                        var exitTransition by remember {
-                            mutableStateOf(fadeOut(animationSpec = tween(300)) + slideOutVertically(targetOffsetY = { -it }))
-                        }
-
-                        LaunchedEffect(showMediaScanLoader) {
-                            if (showMediaScanLoader) {
-                                swipeOffsetX.snapTo(0f)
-                                swipeOffsetY.snapTo(0f)
-                                exitTransition = fadeOut(animationSpec = tween(300)) + slideOutVertically(targetOffsetY = { -it })
-                            }
-                        }
-
+                        // Show media scan loader and Karaoke status notices as stacked top floating chips.
                         var isScanBubbleDismissedManually by remember { mutableStateOf(false) }
 
                         LaunchedEffect(isStreamingMode, scanProgress.stage, streamingSyncProgress.stage) {
@@ -570,215 +560,183 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
 
-                        AnimatedVisibility(
-                            visible = showMediaScanLoader,
-                            enter = fadeIn(animationSpec = tween(500)) + slideInVertically(initialOffsetY = { -it }),
-                            exit = exitTransition,
+                        var activeKaraokeBanner by remember { mutableStateOf<Pair<Long, KaraokeBannerEvent>?>(null) }
+                        var lastKaraokeEvent by remember { mutableStateOf<KaraokeBannerEvent?>(null) }
+
+                        LaunchedEffect(Unit) {
+                            var nextBannerId = 0L
+                            KaraokeBannerNotifier.events.collect { event ->
+                                nextBannerId += 1L
+                                lastKaraokeEvent = event
+                                activeKaraokeBanner = nextBannerId to event
+                            }
+                        }
+
+                        LaunchedEffect(activeKaraokeBanner?.first) {
+                            if (activeKaraokeBanner != null) {
+                                delay(3500)
+                                activeKaraokeBanner = null
+                            }
+                        }
+
+                        val scanProgressValue: Float? = remember(isStreamingMode, scanProgress, streamingSyncProgress) {
+                            if (isStreamingMode) {
+                                when (streamingSyncProgress.stage) {
+                                    StreamingSyncStage.Idle -> null
+                                    StreamingSyncStage.Syncing -> {
+                                        if (streamingSyncProgress.total > 0) {
+                                            (streamingSyncProgress.current.toFloat() / streamingSyncProgress.total.toFloat()).coerceIn(0.05f, 0.95f)
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                    StreamingSyncStage.Complete -> 1.0f
+                                    StreamingSyncStage.Error -> null
+                                }
+                            } else {
+                                when (scanProgress.stage) {
+                                    is ScanPhase.Idle -> null
+                                    is ScanPhase.Songs -> {
+                                        if (scanProgress.total > 0) {
+                                            (scanProgress.current.toFloat() / scanProgress.total.toFloat()).coerceIn(0f, 0.85f)
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                    is ScanPhase.Incremental -> {
+                                        if (scanProgress.total > 0) {
+                                            0.5f + (scanProgress.current.toFloat() / scanProgress.total.toFloat() * 0.35f)
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                    is ScanPhase.SavingDb -> null
+                                    is ScanPhase.Complete -> 1.0f
+                                    else -> null
+                                }
+                            }
+                        }
+
+                        val scanLabelText = remember(isStreamingMode, scanProgress.stage, streamingSyncProgress.stage, streamingServiceName) {
+                            if (isStreamingMode) {
+                                when (streamingSyncProgress.stage) {
+                                    StreamingSyncStage.Syncing -> "Syncing $streamingServiceName"
+                                    StreamingSyncStage.Complete -> "$streamingServiceName Updated"
+                                    StreamingSyncStage.Error -> "Sync Error"
+                                    StreamingSyncStage.Idle -> streamingServiceName
+                                }
+                            } else {
+                                when (scanProgress.stage) {
+                                    is ScanPhase.Songs -> "Scanning Music Library"
+                                    is ScanPhase.Incremental, is ScanPhase.SavingDb -> "Updating Music Library"
+                                    is ScanPhase.Complete -> "Music Library Updated"
+                                    is ScanPhase.Error -> "Scan Error"
+                                    is ScanPhase.PermissionDenied -> "Permission Required"
+                                    else -> "Music Library"
+                                }
+                            }
+                        }
+
+                        val scanStatusText = remember(isStreamingMode, scanProgress, streamingSyncProgress) {
+                            if (isStreamingMode) {
+                                when (streamingSyncProgress.stage) {
+                                    StreamingSyncStage.Idle -> "Initializing..."
+                                    StreamingSyncStage.Syncing -> {
+                                        if (streamingSyncProgress.total > 0) {
+                                            if (streamingSyncProgress.songsCount > 0) {
+                                                "${streamingSyncProgress.current} of ${streamingSyncProgress.total} albums (${streamingSyncProgress.songsCount} songs)"
+                                            } else {
+                                                "${streamingSyncProgress.current} of ${streamingSyncProgress.total} albums"
+                                            }
+                                        } else if (streamingSyncProgress.songsCount > 0) {
+                                            "${streamingSyncProgress.songsCount} songs synced"
+                                        } else {
+                                            "Fetching library..."
+                                        }
+                                    }
+                                    StreamingSyncStage.Complete -> {
+                                        if (streamingSyncProgress.songsCount > 0) {
+                                            "${streamingSyncProgress.songsCount} songs up to date"
+                                        } else {
+                                            "Up to date"
+                                        }
+                                    }
+                                    StreamingSyncStage.Error -> "Failed to sync library"
+                                }
+                            } else {
+                                when (scanProgress.stage) {
+                                    is ScanPhase.Idle -> "Initializing..."
+                                    is ScanPhase.Songs, is ScanPhase.Incremental -> "${scanProgress.current} of ${scanProgress.total} tracks"
+                                    is ScanPhase.SavingDb -> "Saving changes..."
+                                    is ScanPhase.Complete -> "Up to date"
+                                    is ScanPhase.Error -> "Failed to scan files"
+                                    is ScanPhase.PermissionDenied -> "Storage permission required"
+                                }
+                            }
+                        }
+
+                        Column(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .statusBarsPadding()
-                                .padding(top = 16.dp)
+                                .padding(top = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            val scanProgressValue: Float? = remember(isStreamingMode, scanProgress, streamingSyncProgress) {
-                                if (isStreamingMode) {
-                                    when (streamingSyncProgress.stage) {
-                                        StreamingSyncStage.Idle -> null
-                                        StreamingSyncStage.Syncing -> {
-                                            if (streamingSyncProgress.total > 0) {
-                                                (streamingSyncProgress.current.toFloat() / streamingSyncProgress.total.toFloat()).coerceIn(0.05f, 0.95f)
-                                            } else {
-                                                null
-                                            }
-                                        }
-                                        StreamingSyncStage.Complete -> 1.0f
-                                        StreamingSyncStage.Error -> null
+                            TopFloatingBanner(
+                                visible = showMediaScanLoader,
+                                title = scanLabelText,
+                                message = scanStatusText,
+                                onDismiss = {
+                                    isScanBubbleDismissedManually = true
+                                    showMediaScanLoader = false
+                                    if (!isStreamingMode) {
+                                        appSettings.setInitialMediaScanCompleted(true)
                                     }
-                                } else {
-                                    when (scanProgress.stage) {
-                                        is ScanPhase.Idle -> null
-                                        is ScanPhase.Songs -> {
-                                            if (scanProgress.total > 0) {
-                                                (scanProgress.current.toFloat() / scanProgress.total.toFloat()).coerceIn(0f, 0.85f)
-                                            } else {
-                                                null
-                                            }
-                                        }
-                                        is ScanPhase.Incremental -> {
-                                            if (scanProgress.total > 0) {
-                                                0.5f + (scanProgress.current.toFloat() / scanProgress.total.toFloat() * 0.35f)
-                                            } else {
-                                                null
-                                            }
-                                        }
-                                        is ScanPhase.SavingDb -> null
-                                        is ScanPhase.Complete -> 1.0f
-                                        else -> null
-                                    }
+                                },
+                                leadingContent = {
+                                    RhythmWavyProgressLoader(
+                                        progress = scanProgressValue,
+                                        modifier = Modifier.fillMaxSize(),
+                                        indicatorColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
                                 }
-                            }
+                            )
 
-                            val scanLabelText = remember(isStreamingMode, scanProgress.stage, streamingSyncProgress.stage, streamingServiceName) {
-                                if (isStreamingMode) {
-                                    when (streamingSyncProgress.stage) {
-                                        StreamingSyncStage.Syncing -> "Syncing $streamingServiceName"
-                                        StreamingSyncStage.Complete -> "$streamingServiceName Updated"
-                                        StreamingSyncStage.Error -> "Sync Error"
-                                        StreamingSyncStage.Idle -> streamingServiceName
-                                    }
-                                } else {
-                                    when (scanProgress.stage) {
-                                        is ScanPhase.Songs -> "Scanning Music Library"
-                                        is ScanPhase.Incremental, is ScanPhase.SavingDb -> "Updating Music Library"
-                                        is ScanPhase.Complete -> "Music Library Updated"
-                                        is ScanPhase.Error -> "Scan Error"
-                                        is ScanPhase.PermissionDenied -> "Permission Required"
-                                        else -> "Music Library"
-                                    }
+                            lastKaraokeEvent?.let { event ->
+                                val karaokeMessageRes = when (event) {
+                                    KaraokeBannerEvent.PausedBitPerfect ->
+                                        R.string.karaoke_banner_paused_bit_perfect
+                                    KaraokeBannerEvent.PausedAudioOffload ->
+                                        R.string.karaoke_banner_paused_audio_offload
+                                    KaraokeBannerEvent.PausedBitPerfectAndAudioOffload ->
+                                        R.string.karaoke_banner_paused_bit_perfect_and_offload
+                                    KaraokeBannerEvent.PreemptedByBitPerfect ->
+                                        R.string.karaoke_banner_preempted_bit_perfect
+                                    KaraokeBannerEvent.PreemptedByAudioOffload ->
+                                        R.string.karaoke_banner_preempted_audio_offload
+                                    KaraokeBannerEvent.PreemptedByLiteModeOffload ->
+                                        R.string.karaoke_banner_preempted_lite_mode_offload
                                 }
-                            }
-
-                            val scanStatusText = remember(isStreamingMode, scanProgress, streamingSyncProgress) {
-                                if (isStreamingMode) {
-                                    when (streamingSyncProgress.stage) {
-                                        StreamingSyncStage.Idle -> "Initializing..."
-                                        StreamingSyncStage.Syncing -> {
-                                            if (streamingSyncProgress.total > 0) {
-                                                if (streamingSyncProgress.songsCount > 0) {
-                                                    "${streamingSyncProgress.current} of ${streamingSyncProgress.total} albums (${streamingSyncProgress.songsCount} songs)"
-                                                } else {
-                                                    "${streamingSyncProgress.current} of ${streamingSyncProgress.total} albums"
-                                                }
-                                            } else if (streamingSyncProgress.songsCount > 0) {
-                                                "${streamingSyncProgress.songsCount} songs synced"
-                                            } else {
-                                                "Fetching library..."
-                                            }
-                                        }
-                                        StreamingSyncStage.Complete -> {
-                                            if (streamingSyncProgress.songsCount > 0) {
-                                                "${streamingSyncProgress.songsCount} songs up to date"
-                                            } else {
-                                                "Up to date"
-                                            }
-                                        }
-                                        StreamingSyncStage.Error -> "Failed to sync library"
-                                    }
-                                } else {
-                                    when (scanProgress.stage) {
-                                        is ScanPhase.Idle -> "Initializing..."
-                                        is ScanPhase.Songs, is ScanPhase.Incremental -> "${scanProgress.current} of ${scanProgress.total} tracks"
-                                        is ScanPhase.SavingDb -> "Saving changes..."
-                                        is ScanPhase.Complete -> "Up to date"
-                                        is ScanPhase.Error -> "Failed to scan files"
-                                        is ScanPhase.PermissionDenied -> "Storage permission required"
-                                    }
-                                }
-                            }
-
-                            val swipeFraction = remember(swipeOffsetX.value, swipeOffsetY.value) {
-                                val maxDist = swipeThresholdPx * 1.5f
-                                val dist = maxOf(abs(swipeOffsetX.value), abs(swipeOffsetY.value))
-                                (dist / maxDist).coerceIn(0f, 1f)
-                            }
-                            val chipAlpha = (1f - swipeFraction).coerceIn(0f, 1f)
-                            val chipScale = (1f - swipeFraction * 0.1f).coerceIn(0.9f, 1f)
-
-                            Surface(
-                                modifier = Modifier
-                                    .padding(horizontal = 24.dp)
-                                    .graphicsLayer {
-                                        translationX = swipeOffsetX.value
-                                        translationY = swipeOffsetY.value
-                                        alpha = chipAlpha
-                                        scaleX = chipScale
-                                        scaleY = chipScale
-                                    }
-                                    .pointerInput(Unit) {
-                                        detectDragGestures(
-                                            onDragEnd = {
-                                                val x = swipeOffsetX.value
-                                                val y = swipeOffsetY.value
-                                                if (y < -swipeThresholdPx) {
-                                                    coroutineScope.launch {
-                                                        exitTransition = fadeOut(animationSpec = tween(200)) + slideOutVertically(targetOffsetY = { -it })
-                                                        swipeOffsetY.animateTo(-500f, tween(200))
-                                                        isScanBubbleDismissedManually = true
-                                                        showMediaScanLoader = false
-                                                        if (!isStreamingMode) {
-                                                            appSettings.setInitialMediaScanCompleted(true)
-                                                        }
-                                                    }
-                                                } else if (abs(x) > swipeThresholdPx) {
-                                                    coroutineScope.launch {
-                                                        if (x > 0) {
-                                                            exitTransition = fadeOut(animationSpec = tween(200)) + slideOutHorizontally(targetOffsetX = { it })
-                                                        } else {
-                                                            exitTransition = fadeOut(animationSpec = tween(200)) + slideOutHorizontally(targetOffsetX = { -it })
-                                                        }
-                                                        val targetX = if (x > 0) 1000f else -1000f
-                                                        swipeOffsetX.animateTo(targetX, tween(200))
-                                                        isScanBubbleDismissedManually = true
-                                                        showMediaScanLoader = false
-                                                        if (!isStreamingMode) {
-                                                            appSettings.setInitialMediaScanCompleted(true)
-                                                        }
-                                                    }
-                                                } else {
-                                                    coroutineScope.launch {
-                                                        launch { swipeOffsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
-                                                        launch { swipeOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium)) }
-                                                    }
-                                                }
-                                            },
-                                            onDragCancel = {
-                                                coroutineScope.launch {
-                                                    launch { swipeOffsetX.animateTo(0f, spring()) }
-                                                    launch { swipeOffsetY.animateTo(0f, spring()) }
-                                                }
-                                            }
-                                        ) { change, dragAmount ->
-                                            change.consume()
-                                            coroutineScope.launch {
-                                                swipeOffsetX.snapTo(swipeOffsetX.value + dragAmount.x)
-                                                swipeOffsetY.snapTo((swipeOffsetY.value + dragAmount.y).coerceAtMost(50f))
-                                            }
-                                        }
-                                    },
-                                shape = RoundedCornerShape(22.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                tonalElevation = 4.dp,
-                                shadowElevation = 8.dp
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier.size(34.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        RhythmWavyProgressLoader(
-                                            progress = scanProgressValue,
-                                            modifier = Modifier.fillMaxSize(),
-                                            indicatorColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                TopFloatingBanner(
+                                    visible = activeKaraokeBanner != null,
+                                    title = getString(R.string.settings_karaoke_title),
+                                    message = getString(karaokeMessageRes),
+                                    onDismiss = { activeKaraokeBanner = null },
+                                    resetKey = activeKaraokeBanner?.first,
+                                    maxMessageLines = 3,
+                                    leadingContent = {
+                                        RhythmIcon(
+                                            imageVector = MaterialSymbolIcon(
+                                                if (event.isWarning) "warning" else "mic_external_on",
+                                                filled = true
+                                            ),
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
-
-                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(
-                                            text = scanLabelText,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                        )
-                                        Text(
-                                            text = scanStatusText,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    }
-                                }
+                                )
                             }
                         }
 

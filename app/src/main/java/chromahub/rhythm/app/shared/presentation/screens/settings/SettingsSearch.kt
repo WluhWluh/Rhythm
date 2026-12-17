@@ -684,6 +684,15 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             parentScreen = context.getString(R.string.settings_section_audio_lyrics)
         ))
         add(SearchableSettingItem(
+            id = "karaoke",
+            title = context.getString(R.string.settings_karaoke_title),
+            description = context.getString(R.string.settings_karaoke_desc),
+            keywords = listOf("karaoke", "vocals", "vocal", "accompaniment", "instrumental", "source separation", "separation", "stem", "mix"),
+            icon = MaterialSymbolIcon("mic_external_on", filled = true),
+            route = SettingsRoutes.KARAOKE,
+            parentScreen = context.getString(R.string.settings_section_audio_lyrics)
+        ))
+        add(SearchableSettingItem(
             id = "viper4android",
             title = context.getString(R.string.settings_viper_title),
             description = context.getString(R.string.settings_viper_desc),

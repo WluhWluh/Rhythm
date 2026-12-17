@@ -291,6 +291,7 @@ sealed class Screen(val route: String) {
     object TunerBackupRestore : Screen("tuner_backup_restore_settings")
     object TunerThemeCustomization : Screen("tuner_theme_customization_settings")
     object TunerEqualizer : Screen("tuner_equalizer_settings")
+    object TunerKaraoke : Screen("tuner_karaoke_settings")
     object TunerViper : Screen("tuner_viper_settings")
     object TunerSleepTimer : Screen("tuner_sleep_timer_settings")
     object TunerCrashLogHistory : Screen("tuner_crash_log_history_settings")
@@ -2644,6 +2645,10 @@ private fun LocalNavigationContent(
 
                 composable(Screen.TunerRhythmGuard.route) {
                     RhythmGuardSettingsScreen(onBackClick = navigateBackOrToSettings)
+                }
+
+                composable(Screen.TunerKaraoke.route) {
+                    KaraokeSettingsScreen(onBackClick = navigateBackOrToSettings)
                 }
 
                 composable(Screen.TunerLyrics.route) {

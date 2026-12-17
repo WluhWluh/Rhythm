@@ -1544,12 +1544,14 @@ private fun MaterialPlayerControlAndToolSheets(
 
         val materialChipOrder by appSettings.materialTopActions.collectAsState()
         val materialChipHidden by appSettings.materialHiddenTopActions.collectAsState()
+        val karaokeEnabled by appSettings.isKaraokeEnabled.collectAsState()
         ExtraControlBottomSheet(
             onDismiss = { uiState.showCompactChipsSheet = false },
             sheetState = compactChipsSheetState,
             visibleChips = MaterialPlayerControlsPolicy.resolveBarActionIds(materialChipOrder, materialChipHidden).toSet(),
             onEditControls = { uiState.showMaterialControlsOrderSheet = true },
             equalizerEnabled = equalizerEnabled,
+            karaokeEnabled = karaokeEnabled,
             sleepTimerActive = sleepTimerActive,
             sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
             lyrics = lyrics,
@@ -1557,6 +1559,7 @@ private fun MaterialPlayerControlAndToolSheets(
             onPlaybackSpeed = { uiState.showPlaybackSpeedDialog = true },
             onPlaybackPitch = { uiState.showPlaybackPitchDialog = true },
             onEqualizer = { navController.navigate(Screen.Equalizer.route) },
+            onKaraoke = { navController.navigate(Screen.TunerKaraoke.route) },
             onSleepTimer = { uiState.showSleepTimerBottomSheet = true },
             onLyricsEditor = { uiState.showLyricsEditorDialog = true },
             onAlbum = actions.openCurrentSongAlbum,

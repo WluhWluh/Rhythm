@@ -179,6 +179,7 @@ object SettingsRoutes {
     const val MINIPLAYER_CUSTOMIZATION = "miniplayer_customization_settings"
     const val EXTERNAL_PLAYER_CUSTOMIZATION = "tuner_external_player_customization_settings"
     const val EQUALIZER = "equalizer_settings"
+    const val KARAOKE = "karaoke_settings"
     const val VIPER = "viper_settings"
     const val SLEEP_TIMER = "sleep_timer_settings"
     const val CRASH_LOG_HISTORY = "crash_log_history_settings"
@@ -375,6 +376,13 @@ fun SettingsScreen(
                 items = buildList {
                     // Equalizer is available in both LOCAL and STREAMING modes
                     add(SettingItem(RhythmIcons.Equalizer, context.getString(R.string.settings_equalizer_title), context.getString(R.string.settings_equalizer_desc), palette = SettingsPalettes.Coral, onClick = { onNavigateTo(SettingsRoutes.EQUALIZER) }))
+                    add(SettingItem(
+                        icon = MaterialSymbolIcon("mic_external_on", filled = true),
+                        title = context.getString(R.string.settings_karaoke_title),
+                        description = context.getString(R.string.settings_karaoke_desc),
+                        palette = SettingsPalettes.Rose,
+                        onClick = { onNavigateTo(SettingsRoutes.KARAOKE) }
+                    ))
                     add(SettingItem(
                         icon = MaterialSymbolIcon("lyrics"),
                         title = context.getString(R.string.settings_lyrics_source),
@@ -1067,6 +1075,7 @@ fun SettingsScreenWrapper(
                             onBackClick = handleBack,
                             onNavigateTo = onNavigateToSubsetting
                         )
+                        SettingsRoutes.KARAOKE -> KaraokeSettingsScreen(onBackClick = handleBack)
                         SettingsRoutes.LYRICS -> LyricsSettingsScreen(onBackClick = handleBack)
                         SettingsRoutes.WIDGET -> WidgetSettingsScreen(onBackClick = handleBack)
                         SettingsRoutes.HOME_SCREEN -> HomeScreenCustomizationSettingsScreen(onBackClick = handleBack)
@@ -1234,6 +1243,7 @@ fun SettingsScreenWrapper(
                     onBackClick = handleBack,
                     onNavigateTo = onNavigateToSubsetting
                 )
+                SettingsRoutes.KARAOKE -> KaraokeSettingsScreen(onBackClick = handleBack)
                 SettingsRoutes.LYRICS -> LyricsSettingsScreen(onBackClick = handleBack)
                 SettingsRoutes.WIDGET -> WidgetSettingsScreen(onBackClick = handleBack)
                 SettingsRoutes.HOME_SCREEN -> HomeScreenCustomizationSettingsScreen(onBackClick = handleBack)
