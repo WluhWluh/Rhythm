@@ -76,14 +76,18 @@ fun PlaybackSettingsScreen(
     val audioOffloadEnabled by appSettings.audioOffloadEnabled.collectAsState()
     val isAudioOffloadActive by appSettings.isAudioOffloadActive.collectAsState()
     val isOffloadEnforced by appSettings.isOffloadEnforcedByLiteMode.collectAsState()
+    val rawAudioRoutingMode by appSettings.audioRoutingMode.collectAsState()
+    // Use raw routing mode (matching isOffloadEnforced) so switches disabled by Bit-Perfect
+    // (Audio Offload, Skip Silence, Crossfade, Mono, ReplayGain) stay locked while Karaoke
+    // temporarily pauses Bit-Perfect, even if a shadowed audio_offload_enabled=true is persisted.
+    val isBitPerfect = rawAudioRoutingMode == "app"
+    val isKaraokeEnabled by appSettings.isKaraokeEnabled.collectAsState()
     val isKaraokeHoldingAudio by appSettings.isKaraokeSessionHoldingAudio.collectAsState()
-    val isOffloadPausedByKaraoke = isKaraokeHoldingAudio && (audioOffloadEnabled || isOffloadEnforced)
+    val isOffloadPausedByKaraoke = isKaraokeHoldingAudio && !isBitPerfect && (audioOffloadEnabled || isOffloadEnforced)
 
     val defaultPlaybackSpeed by appSettings.defaultPlaybackSpeed.collectAsState()
     val useDefaultPlaybackSpeed by appSettings.useDefaultPlaybackSpeed.collectAsState()
     var showDefaultSpeedDialog by remember { mutableStateOf(false) }
-
-    val isBitPerfect by appSettings.isBitPerfectEffective.collectAsState()
 
     CollapsibleHeaderScreen(
         title = context.getString(R.string.settings_playback_title),
@@ -237,24 +241,25 @@ fun PlaybackSettingsScreen(
                         icon = MaterialSymbolIcon("bolt", filled = true),
                         title = context.getString(R.string.settingsscreen_audio_offload),
                         description = when {
-                            isOffloadPausedByKaraoke -> context.getString(R.string.karaoke_paused_while_active)
                             isBitPerfect -> context.getString(R.string.audio_routing_bit_perfect_disabled_effect)
+                            isOffloadPausedByKaraoke -> context.getString(R.string.karaoke_paused_while_active)
                             isOffloadEnforced -> "Always enabled in Lite Mode"
-                            isKaraokeHoldingAudio -> context.getString(R.string.karaoke_turns_off_when_enabled)
+                            // Omit during grace standby: Karaoke is already off and tapping releases silently.
+                            isKaraokeEnabled -> context.getString(R.string.karaoke_turns_off_when_enabled)
                             else -> context.getString(R.string.settingsscreen_audio_offload_desc)
                         },
                         toggleState = when {
-                            isOffloadPausedByKaraoke -> false
                             isBitPerfect -> false
+                            isOffloadPausedByKaraoke -> false
                             isOffloadEnforced -> true
                             else -> audioOffloadEnabled
                         },
                         onToggleChange = {
-                            if (isOffloadPausedByKaraoke || (!isOffloadEnforced && !isBitPerfect)) {
+                            if (!isBitPerfect && (isOffloadPausedByKaraoke || !isOffloadEnforced)) {
                                 appSettings.requestAudioOffloadEnabled(it)
                             }
                         },
-                        enabled = isOffloadPausedByKaraoke || (!isOffloadEnforced && !isBitPerfect)
+                        enabled = !isBitPerfect && (isOffloadPausedByKaraoke || !isOffloadEnforced)
                     ),
                     SettingItem(
                         icon = MaterialSymbolIcon("tune", filled = true),

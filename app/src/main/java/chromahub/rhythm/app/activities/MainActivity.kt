@@ -29,9 +29,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -63,7 +61,6 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -102,12 +99,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.animation.Crossfade
 import androidx.compose.ui.text.font.FontWeight
 import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import chromahub.rhythm.app.core.domain.audio.KaraokeBannerEvent
 import chromahub.rhythm.app.core.domain.audio.KaraokeBannerNotifier
 import chromahub.rhythm.app.infrastructure.audio.karaoke.KaraokeControllerRegistry
@@ -116,12 +108,10 @@ import chromahub.rhythm.app.shared.presentation.components.common.RhythmWavyProg
 import chromahub.rhythm.app.shared.presentation.components.common.TopFloatingBanner
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon as RhythmIcon
-import kotlin.math.abs
 import android.provider.Settings
 import chromahub.rhythm.app.util.ServiceStartUtils
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.Switch
@@ -561,6 +551,8 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         var activeKaraokeBanner by remember { mutableStateOf<Pair<Long, KaraokeBannerEvent>?>(null) }
+                        // Keep the last event while activeKaraokeBanner clears so the exit animation
+                        // continues showing the outgoing message instead of blanking out.
                         var lastKaraokeEvent by remember { mutableStateOf<KaraokeBannerEvent?>(null) }
 
                         LaunchedEffect(Unit) {
@@ -709,14 +701,32 @@ class MainActivity : AppCompatActivity() {
                                         R.string.karaoke_banner_paused_bit_perfect
                                     KaraokeBannerEvent.PausedAudioOffload ->
                                         R.string.karaoke_banner_paused_audio_offload
-                                    KaraokeBannerEvent.PausedBitPerfectAndAudioOffload ->
-                                        R.string.karaoke_banner_paused_bit_perfect_and_offload
+                                    KaraokeBannerEvent.PausedLiteModeOffload ->
+                                        R.string.karaoke_banner_paused_lite_mode_offload
                                     KaraokeBannerEvent.PreemptedByBitPerfect ->
                                         R.string.karaoke_banner_preempted_bit_perfect
                                     KaraokeBannerEvent.PreemptedByAudioOffload ->
                                         R.string.karaoke_banner_preempted_audio_offload
                                     KaraokeBannerEvent.PreemptedByLiteModeOffload ->
                                         R.string.karaoke_banner_preempted_lite_mode_offload
+                                    KaraokeBannerEvent.UnsupportedFormat ->
+                                        R.string.karaoke_event_unsupported_format
+                                    KaraokeBannerEvent.UnsupportedPassthrough ->
+                                        R.string.karaoke_event_unsupported_passthrough
+                                    KaraokeBannerEvent.UnsupportedAmbisonics ->
+                                        R.string.karaoke_event_unsupported_ambisonics
+                                    KaraokeBannerEvent.OverloadDisabled ->
+                                        R.string.karaoke_event_overload_disabled
+                                    KaraokeBannerEvent.ModelMissing ->
+                                        R.string.karaoke_event_model_missing
+                                    KaraokeBannerEvent.ModelInvalid ->
+                                        R.string.karaoke_event_model_invalid
+                                    KaraokeBannerEvent.RuntimeUnavailable ->
+                                        R.string.karaoke_event_runtime_unavailable
+                                    KaraokeBannerEvent.InitFailed ->
+                                        R.string.karaoke_event_init_failed
+                                    KaraokeBannerEvent.RuntimeFault ->
+                                        R.string.karaoke_event_runtime_fault
                                 }
                                 TopFloatingBanner(
                                     visible = activeKaraokeBanner != null,

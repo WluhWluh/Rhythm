@@ -56,6 +56,8 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
+import io.github.wluhwluh.separation.media3.playback.SeparationPlaybackBinding
+import io.github.wluhwluh.separation.media3.playback.SourceSeparationPlaybackHooks
 import chromahub.rhythm.app.util.calculateVolumeIn
 import chromahub.rhythm.app.util.calculateVolumeOut
 import chromahub.rhythm.app.util.envelope
@@ -92,13 +94,75 @@ class RhythmPlayerEngine(
     private val viperProcessor: chromahub.rhythm.app.infrastructure.audio.viper.ViperAudioProcessor? = null,
     private val parametricEqProcessor: RhythmParametricEqAudioProcessor? = null,
     private val hapticsController: MusicHapticsController? = null,
-    private val preloadController: PreloadController? = null
+    private val preloadController: PreloadController? = null,
+    private val separationHooks: SourceSeparationPlaybackHooks? = null
 ) {
     private val appContext: Context = context.applicationContext ?: context
     companion object {
         private const val TAG = "RhythmPlayerEngine"
         private const val PREF_OFFLOAD_FAILED_FINGERPRINT = "offload_failed_build_fingerprint"
+
+        /**
+         * Mirrors [updatePlaybackParameters] clamping so float-output rebuild checks match the
+         * effective speed/pitch applied to ExoPlayer.
+         */
+        internal fun isPlaybackRateModified(speed: Float, pitch: Float): Boolean {
+            val clampedSpeed = speed.coerceIn(0.25f, 3.0f)
+            val clampedPitch = pitch.coerceIn(0.5f, 2.0f)
+            return kotlin.math.abs(clampedSpeed - 1f) > 0.001f ||
+                kotlin.math.abs(clampedPitch - 1f) > 0.001f
+        }
+
+        /**
+         * Mirrors [performOverlapTransition]'s 0.002..0.06 Automix tempo-sync band so the standby
+         * deck can be rebuilt to 16-bit PCM before overlap when tempo matching will engage.
+         */
+        internal fun requiresTempoSync(settings: TransitionSettings): Boolean {
+            return !settings.isManualSkip &&
+                kotlin.math.abs(settings.tempoRatio - 1.0f) in 0.002f..0.06f
+        }
+
+        /**
+         * Returns whether a deck configured with [configuredFloatOutput] must be rebuilt so Media3
+         * `DefaultAudioSink` does not bypass `AudioProcessorChain` (`SonicAudioProcessor` and
+         * silence skipping) on 24/32-bit PCM when [requires16BitOnly] flips at runtime, or to
+         * restore float output once the user returns to 1.0x/1.0x without silence skipping.
+         */
+        internal fun shouldRebuildForFloatOutputChange(
+            configuredFloatOutput: Boolean,
+            floatSettingEnabled: Boolean,
+            hiFiSupported: Boolean,
+            isBitPerfectRouting: Boolean,
+            requires16BitOnly: Boolean
+        ): Boolean {
+            if (isBitPerfectRouting) return false
+            val desiredFloatOutput = UsbBitPerfectPolicy.resolveEffectiveFloatOutputForEngine(
+                floatSettingEnabled = floatSettingEnabled,
+                hiFiSupported = hiFiSupported,
+                isBitPerfectRouting = false,
+                requires16BitOnly = requires16BitOnly
+            )
+            if (configuredFloatOutput == desiredFloatOutput) return false
+            // Always tear down a float sink when 16-bit processing is required, including when the
+            // float sink originated from an earlier Bit-Perfect routing session.
+            if (configuredFloatOutput && requires16BitOnly) return true
+            // Restore float output only when the user explicitly opted into float output.
+            return !configuredFloatOutput && desiredFloatOutput && floatSettingEnabled
+        }
     }
+
+    private data class DeckProcessors(
+        val bass: RhythmBassBoostProcessor?,
+        val spatial: RhythmSpatializationProcessor?,
+        val mono: RhythmMonoAudioProcessor?,
+        val viper: chromahub.rhythm.app.infrastructure.audio.viper.ViperAudioProcessor?,
+        val peq: RhythmParametricEqAudioProcessor?,
+        val downmix: SurroundDownmixAudioProcessor,
+        val rateCap: SampleRateCapAudioProcessor,
+        val deckEq: DeckEqAudioProcessor,
+        val hapticsTap: MusicHapticsTapProcessor?,
+        val replayGain: ReplayGainAudioProcessor
+    )
 
     private val streamHealthTracker = StreamHealthTracker()
     @Volatile
@@ -118,6 +182,13 @@ class RhythmPlayerEngine(
 
     private lateinit var playerA: ExoPlayer
     private lateinit var playerB: ExoPlayer
+    private var playerASeparationBinding: SeparationPlaybackBinding? = null
+    private var playerBSeparationBinding: SeparationPlaybackBinding? = null
+    private var playerAFloatOutput: Boolean = false
+    private var playerBFloatOutput: Boolean = false
+    private var isRebuildingPlayers: Boolean = false
+    private var pendingFloatOutputSync: Boolean = false
+    private var pendingFloatOutputRestoreOnTrackChange: Boolean = false
     
     // Player-specific child audio processors to avoid shared-state concurrency bugs in crossfades
     private var playerABassBoost: RhythmBassBoostProcessor? = null
@@ -285,6 +356,13 @@ class RhythmPlayerEngine(
             }
         }
 
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (pendingFloatOutputRestoreOnTrackChange && !isTransitionRunning()) {
+                pendingFloatOutputRestoreOnTrackChange = false
+                syncFloatOutputConfiguration()
+            }
+        }
+
         override fun onVolumeChanged(volume: Float) {
             if (!transitionRunning && !isInternalVolumeAdjustment) {
                 userVolume = volume
@@ -322,12 +400,490 @@ class RhythmPlayerEngine(
     private var preferredAudioDevice: AudioDeviceInfo? = null
 
     fun setPreferredAudioDevice(device: AudioDeviceInfo?) {
+        val routeChanged = preferredAudioDevice?.id != device?.id
         preferredAudioDevice = device
         if (::playerA.isInitialized) {
             try { playerA.setPreferredAudioDevice(device) } catch (e: Exception) { Log.w(TAG, "Failed to set preferred device on playerA", e) }
         }
         if (::playerB.isInitialized) {
             try { playerB.setPreferredAudioDevice(device) } catch (e: Exception) { Log.w(TAG, "Failed to set preferred device on playerB", e) }
+        }
+        if (routeChanged) {
+            // Why notify explicitly: routing between two already-connected outputs (e.g. speaker
+            // and USB DAC) does not trigger AudioDeviceCallback added/removed events, yet still
+            // invalidates downstream latency calibration on active separation sinks.
+            separationHooks?.onAudioRouteChanged()
+        }
+    }
+
+    private fun closeSeparationBindings() {
+        playerASeparationBinding?.close()
+        playerASeparationBinding = null
+        playerBSeparationBinding?.close()
+        playerBSeparationBinding = null
+    }
+
+    private fun createDeckProcessors(
+        appSettings: AppSettings,
+        isBitPerfectRouting: Boolean
+    ): DeckProcessors {
+        return DeckProcessors(
+            bass = bassBoostProcessor?.let { RhythmBassBoostProcessor().apply { setParent(it) } },
+            spatial = spatializationProcessor?.let { RhythmSpatializationProcessor().apply { setParent(it) } },
+            mono = monoProcessor?.let { RhythmMonoAudioProcessor().apply { setParent(it) } },
+            viper = viperProcessor?.let {
+                chromahub.rhythm.app.infrastructure.audio.viper.ViperAudioProcessor().apply { setParent(it) }
+            },
+            peq = parametricEqProcessor?.let { RhythmParametricEqAudioProcessor().apply { setParent(it) } },
+            downmix = SurroundDownmixAudioProcessor().apply {
+                setEnabled(!isBitPerfectRouting && appSettings.playbackPrefs.surroundDownmixEnabled.value)
+            },
+            rateCap = SampleRateCapAudioProcessor().apply {
+                setMaxSampleRateHz(if (isBitPerfectRouting) 0 else appSettings.playbackPrefs.sampleRateCapHz.value)
+            },
+            deckEq = DeckEqAudioProcessor(),
+            hapticsTap = hapticsController?.let { MusicHapticsTapProcessor(it) },
+            replayGain = ReplayGainAudioProcessor().also {
+                applyReplayGainSettingsOnProcessor(it, !isBitPerfectRouting && appSettings.replayGain.value)
+            }
+        )
+    }
+
+    private fun assignDeckAProcessors(processors: DeckProcessors) {
+        playerABassBoost = processors.bass
+        playerASpatialization = processors.spatial
+        playerAMono = processors.mono
+        playerAViper = processors.viper
+        playerAParametricEq = processors.peq
+        playerADownmix = processors.downmix
+        playerASampleRateCap = processors.rateCap
+        playerADeckEq = processors.deckEq
+        playerAHapticsTap = processors.hapticsTap
+        playerAReplayGain = processors.replayGain
+    }
+
+    private fun assignDeckBProcessors(processors: DeckProcessors) {
+        playerBBassBoost = processors.bass
+        playerBSpatialization = processors.spatial
+        playerBMono = processors.mono
+        playerBViper = processors.viper
+        playerBParametricEq = processors.peq
+        playerBDownmix = processors.downmix
+        playerBSampleRateCap = processors.rateCap
+        playerBDeckEq = processors.deckEq
+        playerBHapticsTap = processors.hapticsTap
+        playerBReplayGain = processors.replayGain
+    }
+
+    private fun resolveFloatOutputPref(
+        appSettings: AppSettings,
+        force16BitForTempoSync: Boolean = false
+    ): Boolean {
+        val isBitPerfectRouting = appSettings.effectiveAudioRoutingMode.value == "app"
+        // Preserve high-res PCM in Bit-Perfect routing (DefaultAudioSink truncates 24/32-bit to 16-bit
+        // whenever enableFloatOutput is false) while keeping 16-bit tracks untouched at native 16-bit.
+        val requires16BitOnly = force16BitForTempoSync ||
+            appSettings.skipSilenceEnabled.value ||
+            isPlaybackRateModified(appSettings.playbackSpeed.value, appSettings.playbackPitch.value)
+        return UsbBitPerfectPolicy.resolveEffectiveFloatOutputForEngine(
+            floatSettingEnabled = appSettings.audioEngineFloatOutput.value,
+            hiFiSupported = HiFiCapabilityChecker.isSupported(),
+            isBitPerfectRouting = isBitPerfectRouting,
+            requires16BitOnly = requires16BitOnly
+        )
+    }
+
+    private fun computeTargetPlaybackParameters(appSettings: AppSettings): PlaybackParameters {
+        val isBitPerfectRouting = appSettings.effectiveAudioRoutingMode.value == "app"
+        return if (isBitPerfectRouting) {
+            PlaybackParameters.DEFAULT
+        } else {
+            val speed = appSettings.playbackSpeed.value.coerceIn(0.25f, 3.0f)
+            val pitch = appSettings.playbackPitch.value.coerceIn(0.5f, 2.0f)
+            PlaybackParameters(speed, pitch)
+        }
+    }
+
+    private fun buildDeckPlayer(
+        processors: DeckProcessors,
+        separationBinding: SeparationPlaybackBinding?,
+        floatOutputPref: Boolean
+    ): ExoPlayer {
+        return buildPlayer(
+            handleAudioFocus = false,
+            bassProcessor = processors.bass,
+            spatialProcessor = processors.spatial,
+            monoProcessor = processors.mono,
+            replayGainProcessor = processors.replayGain,
+            viperProcessor = processors.viper,
+            parametricEqProcessor = processors.peq,
+            downmixProcessor = processors.downmix,
+            sampleRateCapProcessor = processors.rateCap,
+            deckEqProcessor = processors.deckEq,
+            hapticsTapProcessor = processors.hapticsTap,
+            separationBinding = separationBinding,
+            floatOutputPref = floatOutputPref
+        )
+    }
+
+    private fun syncFloatOutputConfiguration() {
+        if (isReleased || isRebuildingPlayers || !::playerA.isInitialized || !::playerB.isInitialized) return
+        if (isTransitionRunning()) {
+            // Defer tearing down active decks until the overlap transition finishes so we never
+            // release a player referenced by performOverlapTransition.
+            pendingFloatOutputSync = true
+            return
+        }
+        val appSettings = AppSettings.getInstance(appContext)
+        val isBitPerfectRouting = appSettings.effectiveAudioRoutingMode.value == "app"
+        val requires16BitOnly = appSettings.skipSilenceEnabled.value ||
+            isPlaybackRateModified(appSettings.playbackSpeed.value, appSettings.playbackPitch.value)
+        val floatSettingEnabled = appSettings.audioEngineFloatOutput.value
+        val hiFiSupported = HiFiCapabilityChecker.isSupported()
+
+        val rebuildMaster = shouldRebuildForFloatOutputChange(
+            configuredFloatOutput = playerAFloatOutput,
+            floatSettingEnabled = floatSettingEnabled,
+            hiFiSupported = hiFiSupported,
+            isBitPerfectRouting = isBitPerfectRouting,
+            requires16BitOnly = requires16BitOnly
+        )
+        val rebuildStandby = shouldRebuildForFloatOutputChange(
+            configuredFloatOutput = playerBFloatOutput,
+            floatSettingEnabled = floatSettingEnabled,
+            hiFiSupported = hiFiSupported,
+            isBitPerfectRouting = isBitPerfectRouting,
+            requires16BitOnly = requires16BitOnly
+        )
+        if (!rebuildMaster) {
+            pendingFloatOutputRestoreOnTrackChange = false
+        }
+        if (!rebuildMaster && !rebuildStandby) return
+
+        val targetFloatOutput = UsbBitPerfectPolicy.resolveEffectiveFloatOutputForEngine(
+            floatSettingEnabled = floatSettingEnabled,
+            hiFiSupported = hiFiSupported,
+            isBitPerfectRouting = isBitPerfectRouting,
+            requires16BitOnly = requires16BitOnly
+        )
+        if (!rebuildMaster) {
+            rebuildStandbyPlayer(
+                appSettings = appSettings,
+                targetFloatOutput = targetFloatOutput,
+                preservePreparedMedia = true
+            )
+            return
+        }
+        rebuildPlayersForFloatOutput(
+            appSettings = appSettings,
+            rebuildStandby = rebuildStandby,
+            targetFloatOutput = targetFloatOutput
+        )
+    }
+
+    private fun syncStandbyFloatOutputConfiguration(force16BitForTempoSync: Boolean) {
+        if (isReleased || isRebuildingPlayers || isTransitionRunning() || !::playerB.isInitialized) return
+        val appSettings = AppSettings.getInstance(appContext)
+        val isBitPerfectRouting = appSettings.effectiveAudioRoutingMode.value == "app"
+        val requires16BitOnly = force16BitForTempoSync ||
+            appSettings.skipSilenceEnabled.value ||
+            isPlaybackRateModified(appSettings.playbackSpeed.value, appSettings.playbackPitch.value)
+        val floatSettingEnabled = appSettings.audioEngineFloatOutput.value
+        val hiFiSupported = HiFiCapabilityChecker.isSupported()
+        if (!shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = playerBFloatOutput,
+                floatSettingEnabled = floatSettingEnabled,
+                hiFiSupported = hiFiSupported,
+                isBitPerfectRouting = isBitPerfectRouting,
+                requires16BitOnly = requires16BitOnly
+            )
+        ) {
+            return
+        }
+        val targetFloatOutput = UsbBitPerfectPolicy.resolveEffectiveFloatOutputForEngine(
+            floatSettingEnabled = floatSettingEnabled,
+            hiFiSupported = hiFiSupported,
+            isBitPerfectRouting = isBitPerfectRouting,
+            requires16BitOnly = requires16BitOnly
+        )
+        rebuildStandbyPlayer(
+            appSettings = appSettings,
+            targetFloatOutput = targetFloatOutput,
+            preservePreparedMedia = false
+        )
+    }
+
+    private fun rebuildStandbyPlayer(
+        appSettings: AppSettings,
+        targetFloatOutput: Boolean,
+        preservePreparedMedia: Boolean
+    ) {
+        val oldPlayerB = playerB
+        val oldBindingB = playerBSeparationBinding
+        val oldBViper = playerBViper
+        val isBitPerfectRouting = appSettings.effectiveAudioRoutingMode.value == "app"
+        val newProcessorsB = createDeckProcessors(appSettings, isBitPerfectRouting)
+        val newBindingB = separationHooks?.createBinding(isPrimary = false)
+        var newPlayerB: ExoPlayer? = null
+        try {
+            newPlayerB = buildDeckPlayer(newProcessorsB, newBindingB, targetFloatOutput)
+        } catch (t: Throwable) {
+            newBindingB?.close()
+            newProcessorsB.viper?.setParent(null)
+            try { newPlayerB?.release() } catch (_: Exception) {}
+            Log.e(TAG, "Failed to rebuild standby player for floatOutput=$targetFloatOutput", t)
+            return
+        }
+
+        val mediaItems = if (preservePreparedMedia && oldPlayerB.mediaItemCount > 0) {
+            List(oldPlayerB.mediaItemCount) { oldPlayerB.getMediaItemAt(it) }
+        } else {
+            emptyList()
+        }
+        val currentIndex = oldPlayerB.currentMediaItemIndex.takeIf { it in mediaItems.indices } ?: 0
+        // Leave live items at C.TIME_UNSET so Media3 rejoins the live edge instead of seeking to 0.
+        val currentPositionMs = if (mediaItems.isNotEmpty() && !oldPlayerB.isCurrentMediaItemLive) {
+            oldPlayerB.currentPosition.coerceAtLeast(0L)
+        } else {
+            C.TIME_UNSET
+        }
+        val wasPrepared = preservePreparedMedia && oldPlayerB.playbackState != Player.STATE_IDLE
+        val repeatMode = oldPlayerB.repeatMode
+        val shuffleModeEnabled = oldPlayerB.shuffleModeEnabled
+        val shuffleIndices = if (shuffleModeEnabled && mediaItems.isNotEmpty()) extractShuffleIndices(oldPlayerB) else null
+        val targetParams = if (::playerA.isInitialized) {
+            playerA.playbackParameters
+        } else {
+            computeTargetPlaybackParameters(appSettings)
+        }
+
+        detachAnalyticsListener(oldPlayerB)
+        oldPlayerB.playWhenReady = false
+        oldPlayerB.setWakeMode(C.WAKE_MODE_NONE)
+        oldPlayerB.stop()
+
+        playerB = newPlayerB
+        playerBSeparationBinding = newBindingB
+        playerBFloatOutput = targetFloatOutput
+        assignDeckBProcessors(newProcessorsB)
+
+        newPlayerB.repeatMode = repeatMode
+        newPlayerB.shuffleModeEnabled = shuffleModeEnabled
+        newPlayerB.playbackParameters = targetParams
+        newPlayerB.volume = 0f
+        if (mediaItems.isNotEmpty()) {
+            mediaItems[currentIndex].mediaId.let { mediaId ->
+                ReplayGainCache.get(mediaId)?.let { newProcessorsB.replayGain.setTags(it) }
+            }
+            newPlayerB.setMediaItems(mediaItems, currentIndex, currentPositionMs)
+            if (shuffleModeEnabled && shuffleIndices != null && shuffleIndices.size == mediaItems.size) {
+                newPlayerB.setShuffleOrder(RhythmShuffleOrder(shuffleIndices))
+            }
+            if (wasPrepared) {
+                newPlayerB.prepare()
+            }
+            newPlayerB.pause()
+        }
+        newPlayerB.playWhenReady = false
+        attachAnalyticsListener(newPlayerB)
+
+        oldBindingB?.close()
+        try { oldPlayerB.release() } catch (e: Exception) {
+            Log.w(TAG, "Failed to release rebuilt standby player", e)
+        }
+        // Detach child Viper processor after release so it is removed from parent.childProcessors.
+        oldBViper?.setParent(null)
+        Log.i(TAG, "Rebuilt standby player for floatOutput=$targetFloatOutput")
+    }
+
+    private fun rebuildPlayersForFloatOutput(
+        appSettings: AppSettings,
+        rebuildStandby: Boolean,
+        targetFloatOutput: Boolean
+    ) {
+        isRebuildingPlayers = true
+        try {
+            val oldPlayerA = playerA
+            val oldBindingA = playerASeparationBinding
+            val oldAViper = playerAViper
+            val oldPlayerB = playerB
+            val oldBindingB = playerBSeparationBinding
+            val oldBViper = playerBViper
+            val isBitPerfectRouting = appSettings.effectiveAudioRoutingMode.value == "app"
+
+            // Allocate fresh child processors and non-primary separation bindings before stopping
+            // the old decks so build failures leave playback untouched and the separation
+            // coordinator never drops to zero bindings mid-swap.
+            val newProcessorsA = createDeckProcessors(appSettings, isBitPerfectRouting)
+            val newBindingA = separationHooks?.createBinding(isPrimary = false)
+            var newPlayerA: ExoPlayer? = null
+            var newProcessorsB: DeckProcessors? = null
+            var newBindingB: SeparationPlaybackBinding? = null
+            var newPlayerB: ExoPlayer? = null
+            try {
+                newPlayerA = buildDeckPlayer(newProcessorsA, newBindingA, targetFloatOutput)
+                if (rebuildStandby) {
+                    val procsB = createDeckProcessors(appSettings, isBitPerfectRouting)
+                    newProcessorsB = procsB
+                    newBindingB = separationHooks?.createBinding(isPrimary = false)
+                    newPlayerB = buildDeckPlayer(procsB, newBindingB, targetFloatOutput)
+                }
+            } catch (t: Throwable) {
+                newBindingA?.close()
+                newBindingB?.close()
+                newProcessorsA.viper?.setParent(null)
+                newProcessorsB?.viper?.setParent(null)
+                try { newPlayerA?.release() } catch (_: Exception) {}
+                try { newPlayerB?.release() } catch (_: Exception) {}
+                Log.e(TAG, "Failed to rebuild players for floatOutput=$targetFloatOutput", t)
+                return
+            }
+
+            val wasPrepared = oldPlayerA.playbackState != Player.STATE_IDLE
+            // Guard on STATE_ENDED so rebuilding after playback finishes does not replay the track.
+            val shouldPlay = oldPlayerA.playWhenReady && oldPlayerA.playbackState != Player.STATE_ENDED
+            val mediaItems = if (oldPlayerA.mediaItemCount > 0) {
+                List(oldPlayerA.mediaItemCount) { oldPlayerA.getMediaItemAt(it) }
+            } else {
+                emptyList()
+            }
+            val currentIndex = oldPlayerA.currentMediaItemIndex.takeIf { it in mediaItems.indices } ?: 0
+            // Leave live items at C.TIME_UNSET so Media3 rejoins the live edge instead of seeking to 0.
+            val currentPositionMs = if (mediaItems.isNotEmpty() && !oldPlayerA.isCurrentMediaItemLive) {
+                oldPlayerA.currentPosition.coerceAtLeast(0L)
+            } else {
+                C.TIME_UNSET
+            }
+            val repeatMode = oldPlayerA.repeatMode
+            val shuffleModeEnabled = oldPlayerA.shuffleModeEnabled
+            val shuffleIndices = if (shuffleModeEnabled && mediaItems.isNotEmpty()) extractShuffleIndices(oldPlayerA) else null
+            val pauseAtEndOfMediaItems = oldPlayerA.pauseAtEndOfMediaItems
+            val targetParams = computeTargetPlaybackParameters(appSettings)
+            val previousFormat = _currentEngineFormat.value?.format
+
+            // Remove masterPlayerListener before stopping oldPlayerA so audio focus is kept
+            // across the rebuild when playback resumes immediately.
+            oldPlayerA.removeListener(masterPlayerListener)
+            detachAnalyticsListener(oldPlayerA)
+            oldPlayerA.playWhenReady = false
+            oldPlayerA.setWakeMode(C.WAKE_MODE_NONE)
+            oldPlayerA.stop()
+            if (rebuildStandby) {
+                detachAnalyticsListener(oldPlayerB)
+                oldPlayerB.playWhenReady = false
+                oldPlayerB.setWakeMode(C.WAKE_MODE_NONE)
+                oldPlayerB.stop()
+            }
+
+            playerA = newPlayerA
+            playerASeparationBinding = newBindingA
+            playerAFloatOutput = targetFloatOutput
+            assignDeckAProcessors(newProcessorsA)
+            activeReplayGainProcessor = newProcessorsA.replayGain
+
+            if (rebuildStandby && newPlayerB != null && newProcessorsB != null) {
+                playerB = newPlayerB
+                playerBSeparationBinding = newBindingB
+                playerBFloatOutput = targetFloatOutput
+                assignDeckBProcessors(newProcessorsB)
+                newPlayerB.volume = 0f
+                newPlayerB.playbackParameters = targetParams
+                attachAnalyticsListener(newPlayerB)
+            } else {
+                playerB.playbackParameters = targetParams
+            }
+
+            val currentMediaId = mediaItems.getOrNull(currentIndex)?.mediaId
+            val cachedTags = currentMediaId?.let { ReplayGainCache.get(it) }
+            if (cachedTags != null) {
+                newProcessorsA.replayGain.setTags(cachedTags)
+            } else if (previousFormat != null) {
+                newProcessorsA.replayGain.setRootFormat(previousFormat)
+            }
+
+            newPlayerA.repeatMode = repeatMode
+            newPlayerA.shuffleModeEnabled = shuffleModeEnabled
+            newPlayerA.pauseAtEndOfMediaItems = pauseAtEndOfMediaItems
+            newPlayerA.playbackParameters = targetParams
+            newPlayerA.volume = userVolume
+            if (mediaItems.isNotEmpty()) {
+                newPlayerA.setMediaItems(mediaItems, currentIndex, currentPositionMs)
+                if (shuffleModeEnabled && shuffleIndices != null && shuffleIndices.size == mediaItems.size) {
+                    newPlayerA.setShuffleOrder(RhythmShuffleOrder(shuffleIndices))
+                }
+                if (wasPrepared) {
+                    newPlayerA.prepare()
+                }
+            } else {
+                _currentEngineFormat.value = null
+            }
+            newPlayerA.setWakeMode(if (shouldPlay) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NONE)
+            newPlayerA.playWhenReady = shouldPlay
+
+            // Promote newBindingA only after oldPlayerA is stopped and newPlayerA is configured.
+            newBindingA?.markAsPrimary()
+            newPlayerA.addListener(masterPlayerListener)
+            attachAnalyticsListener(newPlayerA)
+            _playWhenReadyFlow.value = shouldPlay
+            _activeAudioSessionId.value = newPlayerA.audioSessionId
+            if (shouldPlay) {
+                requestAudioFocus()
+            }
+            pendingFloatOutputRestoreOnTrackChange = false
+
+            // Notify MediaSession and TransitionController while oldPlayerA is still unreleased so
+            // they can safely detach listeners from it before release().
+            onPlayerSwappedListeners.toList().forEach { it(newPlayerA) }
+
+            oldBindingA?.close()
+            try { oldPlayerA.release() } catch (e: Exception) {
+                Log.w(TAG, "Failed to release rebuilt master player", e)
+            }
+            // Detach discarded child Viper processors after release so they leave parent.childProcessors.
+            oldAViper?.setParent(null)
+            if (rebuildStandby) {
+                oldBindingB?.close()
+                try { oldPlayerB.release() } catch (e: Exception) {
+                    Log.w(TAG, "Failed to release rebuilt standby player", e)
+                }
+                oldBViper?.setParent(null)
+            }
+            Log.i(
+                TAG,
+                "Rebuilt player(s) for floatOutput=$targetFloatOutput " +
+                    "(rebuildStandby=$rebuildStandby, items=${mediaItems.size}, pos=$currentPositionMs)"
+            )
+        } finally {
+            isRebuildingPlayers = false
+        }
+    }
+
+    private fun handleTransitionEnded(usedTempoSync: Boolean) {
+        if (isReleased || !::playerA.isInitialized || !::playerB.isInitialized) return
+        if (pendingFloatOutputSync) {
+            pendingFloatOutputSync = false
+            syncFloatOutputConfiguration()
+            updatePlaybackParameters()
+            updateTrackSelectionParameters()
+            return
+        }
+        if (usedTempoSync && !playerAFloatOutput) {
+            val appSettings = AppSettings.getInstance(appContext)
+            val isBitPerfectRouting = appSettings.effectiveAudioRoutingMode.value == "app"
+            val requires16BitOnly = appSettings.skipSilenceEnabled.value ||
+                isPlaybackRateModified(appSettings.playbackSpeed.value, appSettings.playbackPitch.value)
+            if (shouldRebuildForFloatOutputChange(
+                    configuredFloatOutput = false,
+                    floatSettingEnabled = appSettings.audioEngineFloatOutput.value,
+                    hiFiSupported = HiFiCapabilityChecker.isSupported(),
+                    isBitPerfectRouting = isBitPerfectRouting,
+                    requires16BitOnly = requires16BitOnly
+                )
+            ) {
+                // Defer restoring float output until the next track boundary so a crossfaded track
+                // does not stutter mid-song right after its tempo-sync fade relaxes back to 1.0x.
+                pendingFloatOutputRestoreOnTrackChange = true
+            }
         }
     }
 
@@ -341,75 +897,60 @@ class RhythmPlayerEngine(
             scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
         }
 
+        // Close bindings before releasing players so listeners detach synchronously on the main looper.
+        closeSeparationBindings()
         if (::playerA.isInitialized) {
             try {
                 detachAnalyticsListener(playerA)
                 playerA.release()
             } catch (_: Exception) {}
         }
+        // Detach child Viper processors after release so they are removed from parent.childProcessors.
+        playerAViper?.setParent(null)
         if (::playerB.isInitialized) {
             try {
                 detachAnalyticsListener(playerB)
                 playerB.release()
             } catch (_: Exception) {}
         }
+        playerBViper?.setParent(null)
 
-        // Instantiate child processors for Player A
-        val aBass = bassBoostProcessor?.let { RhythmBassBoostProcessor().apply { setParent(it) } }
-        val aSpatial = spatializationProcessor?.let { RhythmSpatializationProcessor().apply { setParent(it) } }
-        val aMono = monoProcessor?.let { RhythmMonoAudioProcessor().apply { setParent(it) } }
-        val aViper = viperProcessor?.let { chromahub.rhythm.app.infrastructure.audio.viper.ViperAudioProcessor().apply { setParent(it) } }
-        val aPeq = parametricEqProcessor?.let { RhythmParametricEqAudioProcessor().apply { setParent(it) } }
-        val aDownmix = SurroundDownmixAudioProcessor()
-        val aRateCap = SampleRateCapAudioProcessor()
-        val aDeckEq = DeckEqAudioProcessor()
-        val aHapticsTap = hapticsController?.let { MusicHapticsTapProcessor(it) }
-        val aReplayGain = ReplayGainAudioProcessor()
-        playerABassBoost = aBass
-        playerASpatialization = aSpatial
-        playerAMono = aMono
-        playerAViper = aViper
-        playerAParametricEq = aPeq
-        playerADownmix = aDownmix
-        playerASampleRateCap = aRateCap
-        playerADeckEq = aDeckEq
-        playerAHapticsTap = aHapticsTap
-        playerAReplayGain = aReplayGain
-
-        // Instantiate child processors for Player B
-        val bBass = bassBoostProcessor?.let { RhythmBassBoostProcessor().apply { setParent(it) } }
-        val bSpatial = spatializationProcessor?.let { RhythmSpatializationProcessor().apply { setParent(it) } }
-        val bMono = monoProcessor?.let { RhythmMonoAudioProcessor().apply { setParent(it) } }
-        val bViper = viperProcessor?.let { chromahub.rhythm.app.infrastructure.audio.viper.ViperAudioProcessor().apply { setParent(it) } }
-        val bPeq = parametricEqProcessor?.let { RhythmParametricEqAudioProcessor().apply { setParent(it) } }
-        val bDownmix = SurroundDownmixAudioProcessor()
-        val bRateCap = SampleRateCapAudioProcessor()
-        val bDeckEq = DeckEqAudioProcessor()
-        val bHapticsTap = hapticsController?.let { MusicHapticsTapProcessor(it) }
-        val bReplayGain = ReplayGainAudioProcessor()
-        playerBBassBoost = bBass
-        playerBSpatialization = bSpatial
-        playerBMono = bMono
-        playerBViper = bViper
-        playerBParametricEq = bPeq
-        playerBDownmix = bDownmix
-        playerBSampleRateCap = bRateCap
-        playerBDeckEq = bDeckEq
-        playerBHapticsTap = bHapticsTap
-        playerBReplayGain = bReplayGain
-
-        // Apply settings initially
+        // Instantiate child processors and apply settings initially
         val appSettings = AppSettings.getInstance(appContext)
         val bitPerfectInit = appSettings.effectiveAudioRoutingMode.value == "app"
-        aDownmix.setEnabled(!bitPerfectInit && appSettings.playbackPrefs.surroundDownmixEnabled.value)
-        bDownmix.setEnabled(!bitPerfectInit && appSettings.playbackPrefs.surroundDownmixEnabled.value)
-        aRateCap.setMaxSampleRateHz(if (bitPerfectInit) 0 else appSettings.playbackPrefs.sampleRateCapHz.value)
-        bRateCap.setMaxSampleRateHz(if (bitPerfectInit) 0 else appSettings.playbackPrefs.sampleRateCapHz.value)
-        applyReplayGainSettingsOnProcessor(aReplayGain, appSettings.replayGain.value)
-        applyReplayGainSettingsOnProcessor(bReplayGain, appSettings.replayGain.value)
+        val processorsA = createDeckProcessors(appSettings, bitPerfectInit)
+        val processorsB = createDeckProcessors(appSettings, bitPerfectInit)
+        assignDeckAProcessors(processorsA)
+        assignDeckBProcessors(processorsB)
+        val initFloatOutput = resolveFloatOutputPref(appSettings)
 
-        playerA = buildPlayer(handleAudioFocus = false, bassProcessor = aBass, spatialProcessor = aSpatial, monoProcessor = aMono, replayGainProcessor = aReplayGain, viperProcessor = aViper, parametricEqProcessor = aPeq, downmixProcessor = aDownmix, sampleRateCapProcessor = aRateCap, deckEqProcessor = aDeckEq, hapticsTapProcessor = aHapticsTap)
-        playerB = buildPlayer(handleAudioFocus = false, bassProcessor = bBass, spatialProcessor = bSpatial, monoProcessor = bMono, replayGainProcessor = bReplayGain, viperProcessor = bViper, parametricEqProcessor = bPeq, downmixProcessor = bDownmix, sampleRateCapProcessor = bRateCap, deckEqProcessor = bDeckEq, hapticsTapProcessor = bHapticsTap)
+        // Give each deck its own binding so overlapping crossfade tracks isolate recurrent caches
+        // while sharing a single native inference session and worker thread pool.
+        val bindingA = separationHooks?.createBinding(isPrimary = true)
+        playerA = try {
+            buildDeckPlayer(processorsA, bindingA, initFloatOutput)
+        } catch (t: Throwable) {
+            bindingA?.close()
+            processorsA.viper?.setParent(null)
+            processorsB.viper?.setParent(null)
+            throw t
+        }
+        playerASeparationBinding = bindingA
+        playerAFloatOutput = initFloatOutput
+
+        val bindingB = separationHooks?.createBinding(isPrimary = false)
+        playerB = try {
+            buildDeckPlayer(processorsB, bindingB, initFloatOutput)
+        } catch (t: Throwable) {
+            bindingB?.close()
+            processorsB.viper?.setParent(null)
+            throw t
+        }
+        playerBSeparationBinding = bindingB
+        playerBFloatOutput = initFloatOutput
+        pendingFloatOutputSync = false
+        pendingFloatOutputRestoreOnTrackChange = false
+        isRebuildingPlayers = false
 
         val initVolume = if (appSettings.useSystemVolume.value) 1.0f else appSettings.appVolume.value
         userVolume = initVolume
@@ -424,7 +965,7 @@ class RhythmPlayerEngine(
         playerA.addListener(masterPlayerListener)
         attachAnalyticsListener(playerA)
         attachAnalyticsListener(playerB)
-        activeReplayGainProcessor = aReplayGain
+        activeReplayGainProcessor = processorsA.replayGain
 
         _activeAudioSessionId.value = playerA.audioSessionId
 
@@ -448,24 +989,32 @@ class RhythmPlayerEngine(
                     playerASampleRateCap?.setMaxSampleRateHz(if (bypass) 0 else appSettings.playbackPrefs.sampleRateCapHz.value)
                     playerBSampleRateCap?.setMaxSampleRateHz(if (bypass) 0 else appSettings.playbackPrefs.sampleRateCapHz.value)
                     setSkipSilenceEnabled(if (bypass) false else appSettings.skipSilenceEnabled.value)
+                    syncFloatOutputConfiguration()
                     updatePlaybackParameters()
                     updateTrackSelectionParameters()
                 }
             }
             launch {
                 appSettings.playbackSpeed.collect {
+                    syncFloatOutputConfiguration()
                     updatePlaybackParameters()
                     updateTrackSelectionParameters()
                 }
             }
             launch {
                 appSettings.playbackPitch.collect {
+                    syncFloatOutputConfiguration()
                     updatePlaybackParameters()
                     updateTrackSelectionParameters()
                 }
             }
             launch { appSettings.gaplessPlayback.collect { updateTrackSelectionParameters() } }
-            launch { appSettings.skipSilenceEnabled.collect { updateTrackSelectionParameters() } }
+            launch {
+                appSettings.skipSilenceEnabled.collect {
+                    syncFloatOutputConfiguration()
+                    updateTrackSelectionParameters()
+                }
+            }
             launch {
                 appSettings.playbackPrefs.surroundDownmixEnabled.collect { enabled ->
                     val bypass = appSettings.effectiveAudioRoutingMode.value == "app"
@@ -529,7 +1078,9 @@ class RhythmPlayerEngine(
         downmixProcessor: SurroundDownmixAudioProcessor? = null,
         sampleRateCapProcessor: SampleRateCapAudioProcessor? = null,
         deckEqProcessor: DeckEqAudioProcessor? = null,
-        hapticsTapProcessor: MusicHapticsTapProcessor? = null
+        hapticsTapProcessor: MusicHapticsTapProcessor? = null,
+        separationBinding: SeparationPlaybackBinding? = null,
+        floatOutputPref: Boolean = resolveFloatOutputPref(AppSettings.getInstance(appContext))
     ): ExoPlayer {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 30_000, 1_500, 2_500)
@@ -538,20 +1089,7 @@ class RhythmPlayerEngine(
             .build()
 
         val appSettings = AppSettings.getInstance(appContext)
-        val isPlaybackRateModified =
-            kotlin.math.abs(appSettings.playbackSpeed.value - 1f) > 0.001f ||
-            kotlin.math.abs(appSettings.playbackPitch.value - 1f) > 0.001f
         val isBitPerfectRouting = appSettings.effectiveAudioRoutingMode.value == "app"
-
-        // Preserve high-res PCM in Bit-Perfect routing (DefaultAudioSink truncates 24/32-bit to 16-bit
-        // whenever enableFloatOutput is false) while keeping 16-bit tracks untouched at native 16-bit.
-        val requires16BitOnly = appSettings.skipSilenceEnabled.value || isPlaybackRateModified
-        val floatOutputPref = UsbBitPerfectPolicy.resolveEffectiveFloatOutputForEngine(
-            floatSettingEnabled = appSettings.audioEngineFloatOutput.value,
-            hiFiSupported = HiFiCapabilityChecker.isSupported(),
-            isBitPerfectRouting = isBitPerfectRouting,
-            requires16BitOnly = requires16BitOnly
-        )
 
         val mediaCodecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
             val defaultDecoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
@@ -648,7 +1186,15 @@ class RhythmPlayerEngine(
                 fun createConfiguredSink(floatEnabled: Boolean): DefaultAudioSink {
                     return DefaultAudioSink.Builder(context)
                         .setEnableFloatOutput(floatEnabled)
-                        .setEnableAudioOutputPlaybackParameters(true)
+                        // Why forward enableAudioTrackPlaybackParams (default false) instead of
+                        // hardcoding true: Media3's DefaultAudioTrackBufferSizeProvider scales the
+                        // 500 ms PCM buffer by AudioTrackAudioOutputProvider's default 8x max
+                        // playback speed (4.0 s total) and Android 12+ defaults the streaming start
+                        // threshold to the full buffer capacity, severely inflating seek startup
+                        // and mix-ratio latency. Forwarding keeps the 500 ms buffer via
+                        // SonicAudioProcessor; the upstream #666 high-res float boundary is handled by
+                        // rebuilding decks when 16-bit processing flips at runtime.
+                        .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
                         .setAudioProcessorChain(processorChain)
                         .build().apply {
                             val defaultOutputProvider =
@@ -682,7 +1228,7 @@ class RhythmPlayerEngine(
                 val baseSink = createConfiguredSink(floatOutputPref)
                 val fallbackSink = if (floatOutputPref) createConfiguredSink(false) else null
 
-                return RhythmAudioSinkCoordinator(
+                val coordinatorSink = RhythmAudioSinkCoordinator(
                     primarySink = baseSink,
                     fallbackSink = fallbackSink,
                     replayGainProcessor = replayGainProcessor,
@@ -691,6 +1237,11 @@ class RhythmPlayerEngine(
                     },
                     onTelemetryChanged = { _pipelineTelemetry.value = it }
                 )
+                // Why wrap RhythmAudioSinkCoordinator externally: separation operates on raw
+                // decoded PCM before Rhythm's DSP chain, EQ/ViPER, float-to-16-bit fallback, and
+                // PostAmp/Bit-Perfect output providers so downstream effects apply cleanly to the
+                // separated mix and fallback stays transparent to the separation sink.
+                return separationBinding?.wrapAudioSink(coordinatorSink) ?: coordinatorSink
             }
 
             override fun buildAudioRenderers(
@@ -742,6 +1293,13 @@ class RhythmPlayerEngine(
             .setMediaSourceFactory(mediaSourceFactory)
             .setSeekBackIncrementMs(10_000L)
             .setSeekForwardIncrementMs(10_000L)
+            .apply {
+                separationBinding?.let { binding ->
+                    // Why a per-player TrackSelector: snoops encoded headers (such as OpusHead)
+                    // before decoding and arms paused zero-offset refills for this deck only.
+                    setTrackSelector(binding.createTrackSelector(appContext))
+                }
+            }
             .build().apply {
                 setShuffleOrder(RhythmShuffleOrder(0))
                 this.trackSelectionParameters = trackSelectionParameters
@@ -755,6 +1313,8 @@ class RhythmPlayerEngine(
                     try { setPreferredAudioDevice(dev) } catch (e: Exception) { Log.w(TAG, "Failed to apply preferred device", e) }
                 }
             }
+        // Attach so the coordinator observes pause/seekable refill eligibility and audio-route monitoring.
+        separationBinding?.attachPlayer(player)
 
         if (replayGainProcessor != null) {
             player.addListener(object : Player.Listener {
@@ -816,10 +1376,14 @@ class RhythmPlayerEngine(
         targetIndex: Int = 0,
         fullQueue: List<MediaItem>? = null,
         shuffleIndices: IntArray? = null,
-        startPositionMs: Long = 0L
+        startPositionMs: Long = 0L,
+        requiresTempoSync: Boolean = false
     ) {
         try {
             Log.d(TAG, "prepareNext called for ${mediaItem.mediaId} (targetIndex=$targetIndex, queueSize=${fullQueue?.size ?: 1})")
+            // Rebuild the silent standby deck ahead of priming when Automix tempo sync (or returning
+            // from one) requires flipping float output, avoiding any glitch on the active deck.
+            syncStandbyFloatOutputConfiguration(force16BitForTempoSync = requiresTempoSync)
             ReplayGainCache.get(mediaItem.mediaId)?.let { cachedInfo ->
                 playerBReplayGain.setTags(cachedInfo)
             }
@@ -953,8 +1517,9 @@ class RhythmPlayerEngine(
         transitionRunning = true
         _transitionRunningFlow.value = true
         transitionJob = scope.launch {
+            var usedTempoSync = false
             try {
-                performOverlapTransition(settings)
+                performOverlapTransition(settings, onTempoSyncApplied = { usedTempoSync = true })
             } catch (_: CancellationException) {
                 Log.d(TAG, "Transition cancelled before completion.")
             } catch (e: Exception) {
@@ -964,8 +1529,15 @@ class RhythmPlayerEngine(
                 setPauseAtEndOfMediaItems(false)
                 playerB.stop()
             } finally {
-                transitionRunning = false
-                _transitionRunningFlow.value = false
+                val currentJob = coroutineContext[Job]
+                // Guard against a cancelled transition's finally clearing state or running a
+                // deferred float-output sync after a newer transition replaces transitionJob.
+                if (transitionJob === currentJob) {
+                    transitionRunning = false
+                    _transitionRunningFlow.value = false
+                    transitionJob = null
+                    handleTransitionEnded(usedTempoSync)
+                }
             }
         }
     }
@@ -978,7 +1550,10 @@ class RhythmPlayerEngine(
      * 4. Pauses and resumes both players synchronously if user pauses during transition
      * 5. Releases outgoing player and resets it fresh for subsequent transitions
      */
-    private suspend fun performOverlapTransition(settings: TransitionSettings) {
+    private suspend fun performOverlapTransition(
+        settings: TransitionSettings,
+        onTempoSyncApplied: () -> Unit = {}
+    ) {
         if (playerB.mediaItemCount == 0) {
             playerA.volume = userVolume
             setPauseAtEndOfMediaItems(false)
@@ -1105,8 +1680,16 @@ class RhythmPlayerEngine(
         val incomingDeckEq = playerBDeckEq
         val outgoingHapticsTap = playerAHapticsTap
         val incomingHapticsTap = playerBHapticsTap
+        val outgoingSeparationBinding = playerASeparationBinding
+        val incomingSeparationBinding = playerBSeparationBinding
+        val outgoingFloatOutput = playerAFloatOutput
+        val incomingFloatOutput = playerBFloatOutput
         playerA = incomingPlayer
         playerB = outgoingPlayer
+        playerASeparationBinding = incomingSeparationBinding
+        playerBSeparationBinding = outgoingSeparationBinding
+        playerAFloatOutput = incomingFloatOutput
+        playerBFloatOutput = outgoingFloatOutput
         playerAReplayGain = incomingReplayGain
         playerBReplayGain = outgoingReplayGain
         playerABassBoost = incomingBassBoost
@@ -1128,6 +1711,10 @@ class RhythmPlayerEngine(
         playerAHapticsTap = incomingHapticsTap
         playerBHapticsTap = outgoingHapticsTap
         activeReplayGainProcessor = incomingReplayGain
+        // Why promote right at swap: the incoming deck now owns foreground session phase,
+        // performance load reporting, and deferred unsupported-track banners while the outgoing
+        // deck continues fading out as a secondary binding.
+        incomingSeparationBinding?.markAsPrimary()
 
         // Sync ReplayGain formats for the incoming player
         val mediaIdToSync = playerA.currentMediaItem?.mediaId ?: incomingMediaId
@@ -1199,14 +1786,14 @@ class RhythmPlayerEngine(
                 val useBassSwap = settings.useBassSwap
                 var bassSwapped = false
                 val basePlaybackParams = playerA.playbackParameters
-                val applyTempoSync = !settings.isManualSkip &&
-                    kotlin.math.abs(settings.tempoRatio - 1.0f) in 0.002f..0.06f
+                val applyTempoSync = requiresTempoSync(settings)
 
                 if (useBassSwap) {
                     incomingDeckEq?.setBassCut(true)
                     outgoingDeckEq?.resetCutImmediately()
                 }
                 if (applyTempoSync) {
+                    onTempoSyncApplied()
                     preTempoSyncPlaybackParameters = basePlaybackParams
                     internalTempoSyncActive = true
                     playerA.playbackParameters = PlaybackParameters(
@@ -1296,6 +1883,9 @@ class RhythmPlayerEngine(
                 playerB.playbackParameters = playerA.playbackParameters
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to reset playerB standby parameters, falling back to clean rebuild", e)
+                // Close the binding before release() so listeners detach synchronously on the main looper.
+                playerBSeparationBinding?.close()
+                playerBSeparationBinding = null
                 try {
                     detachAnalyticsListener(playerB)
                     playerB.release()
@@ -1310,22 +1900,34 @@ class RhythmPlayerEngine(
                 val otherRateCap = if (incomingReplayGain === playerAReplayGain) playerBSampleRateCap else playerASampleRateCap
                 val otherDeckEq = if (incomingReplayGain === playerAReplayGain) playerBDeckEq else playerADeckEq
                 val otherHapticsTap = if (incomingReplayGain === playerAReplayGain) playerBHapticsTap else playerAHapticsTap
-                playerB = buildPlayer(
-                    handleAudioFocus = false,
-                    bassProcessor = otherBassBoost,
-                    spatialProcessor = otherSpatial,
-                    monoProcessor = otherMono,
-                    replayGainProcessor = otherReplayGain,
-                    viperProcessor = otherViper,
-                    parametricEqProcessor = otherPeq,
-                    downmixProcessor = otherDownmix,
-                    sampleRateCapProcessor = otherRateCap,
-                    deckEqProcessor = otherDeckEq,
-                    hapticsTapProcessor = otherHapticsTap
-                ).apply {
-                    playbackParameters = playerA.playbackParameters
-                    attachAnalyticsListener(this)
+                val rebuiltBindingB = separationHooks?.createBinding(isPrimary = false)
+                val rebuiltFloatOutputB = resolveFloatOutputPref(AppSettings.getInstance(appContext))
+                playerB = try {
+                    buildPlayer(
+                        handleAudioFocus = false,
+                        bassProcessor = otherBassBoost,
+                        spatialProcessor = otherSpatial,
+                        monoProcessor = otherMono,
+                        replayGainProcessor = otherReplayGain,
+                        viperProcessor = otherViper,
+                        parametricEqProcessor = otherPeq,
+                        downmixProcessor = otherDownmix,
+                        sampleRateCapProcessor = otherRateCap,
+                        deckEqProcessor = otherDeckEq,
+                        hapticsTapProcessor = otherHapticsTap,
+                        separationBinding = rebuiltBindingB,
+                        floatOutputPref = rebuiltFloatOutputB
+                    ).apply {
+                        playbackParameters = playerA.playbackParameters
+                        attachAnalyticsListener(this)
+                    }
+                } catch (t: Throwable) {
+                    // Close the uncommitted binding so it does not stay registered in the coordinator.
+                    rebuiltBindingB?.close()
+                    throw t
                 }
+                playerBSeparationBinding = rebuiltBindingB
+                playerBFloatOutput = rebuiltFloatOutputB
             }
         }
     }
@@ -1424,15 +2026,7 @@ class RhythmPlayerEngine(
     fun updatePlaybackParameters() {
         if (!::playerA.isInitialized || !::playerB.isInitialized) return
         if (internalTempoSyncActive) return
-        val appSettings = AppSettings.getInstance(appContext)
-        val isBitPerfectRouting = appSettings.effectiveAudioRoutingMode.value == "app"
-        val params = if (isBitPerfectRouting) {
-            PlaybackParameters.DEFAULT
-        } else {
-            val speed = appSettings.playbackSpeed.value.coerceIn(0.25f, 3.0f)
-            val pitch = appSettings.playbackPitch.value.coerceIn(0.5f, 2.0f)
-            PlaybackParameters(speed, pitch)
-        }
+        val params = computeTargetPlaybackParameters(AppSettings.getInstance(appContext))
         if (playerA.playbackParameters != params) {
             playerA.playbackParameters = params
             Log.d(TAG, "Applied playback parameters on playerA: speed=${params.speed}, pitch=${params.pitch}")
@@ -1468,6 +2062,8 @@ class RhythmPlayerEngine(
         scope.cancel()
         onPlayerSwappedListeners.clear()
         abandonAudioFocus()
+        // Close bindings before releasing players so listeners detach synchronously on the main looper.
+        closeSeparationBindings()
         if (::playerA.isInitialized) {
             detachAnalyticsListener(playerA)
             playerA.removeListener(masterPlayerListener)
@@ -1478,6 +2074,11 @@ class RhythmPlayerEngine(
             playerB.release()
         }
         isReleased = true
+        pendingFloatOutputSync = false
+        pendingFloatOutputRestoreOnTrackChange = false
+        // Detach child Viper processors after release so they are removed from parent.childProcessors.
+        playerAViper?.setParent(null)
+        playerBViper?.setParent(null)
         Log.d(TAG, "RhythmPlayerEngine released.")
     }
 

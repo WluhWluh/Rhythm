@@ -108,7 +108,7 @@ class KaraokeExclusivityPolicyTest {
     }
 
     @Test
-    fun `enable banner covers offload only, both, and neither`() {
+    fun `enable banner follows effective precedence and distinguishes lite mode offload`() {
         val offloadOnly = KaraokeExclusivityPolicy.onKaraokeStateChanged(
             current = KaraokeExclusivityInput(rawAudioOffloadEnabled = true),
             nextEnabled = true,
@@ -116,22 +116,77 @@ class KaraokeExclusivityPolicyTest {
         )
         assertEquals(KaraokeBannerEvent.PausedAudioOffload, offloadOnly.banner)
 
-        val liteOffloadOnly = KaraokeExclusivityPolicy.onKaraokeStateChanged(
+        val liteAutoOffloadOnly = KaraokeExclusivityPolicy.onKaraokeStateChanged(
             current = KaraokeExclusivityInput(batterySaverEnabled = true, batterySaverMode = BATTERY_SAVER_AUTO),
             nextEnabled = true,
             nextHoldingAudio = true
         )
-        assertEquals(KaraokeBannerEvent.PausedAudioOffload, liteOffloadOnly.banner)
+        assertEquals(KaraokeBannerEvent.PausedLiteModeOffload, liteAutoOffloadOnly.banner)
 
-        val both = KaraokeExclusivityPolicy.onKaraokeStateChanged(
+        val liteManualOffloadOnly = KaraokeExclusivityPolicy.onKaraokeStateChanged(
             current = KaraokeExclusivityInput(
-                rawAudioRoutingMode = AUDIO_ROUTING_BIT_PERFECT,
-                rawAudioOffloadEnabled = true
+                batterySaverEnabled = true,
+                batterySaverMode = BATTERY_SAVER_MANUAL,
+                batterySaverEnableOffload = true
             ),
             nextEnabled = true,
             nextHoldingAudio = true
         )
-        assertEquals(KaraokeBannerEvent.PausedBitPerfectAndAudioOffload, both.banner)
+        assertEquals(KaraokeBannerEvent.PausedLiteModeOffload, liteManualOffloadOnly.banner)
+
+        val liteManualWithoutOffload = KaraokeExclusivityPolicy.onKaraokeStateChanged(
+            current = KaraokeExclusivityInput(
+                batterySaverEnabled = true,
+                batterySaverMode = BATTERY_SAVER_MANUAL,
+                batterySaverEnableOffload = false
+            ),
+            nextEnabled = true,
+            nextHoldingAudio = true
+        )
+        assertNull(liteManualWithoutOffload.banner)
+
+        // Lite Mode takes precedence over the standalone offload toggle ("Always enabled in Lite Mode").
+        val liteAndRawOffload = KaraokeExclusivityPolicy.onKaraokeStateChanged(
+            current = KaraokeExclusivityInput(
+                rawAudioOffloadEnabled = true,
+                batterySaverEnabled = true,
+                batterySaverMode = BATTERY_SAVER_AUTO
+            ),
+            nextEnabled = true,
+            nextHoldingAudio = true
+        )
+        assertEquals(KaraokeBannerEvent.PausedLiteModeOffload, liteAndRawOffload.banner)
+
+        // Bit-Perfect shadows both standalone offload and Lite Mode offload in Rhythm's player/UI,
+        // so the banner reports only Bit-Perfect while evaluate() still suppresses all raw flags.
+        val bitPerfectAndRawOffloadInput = KaraokeExclusivityInput(
+            rawAudioRoutingMode = AUDIO_ROUTING_BIT_PERFECT,
+            rawAudioOffloadEnabled = true
+        )
+        assertEquals(
+            KaraokeBannerEvent.PausedBitPerfect,
+            KaraokeExclusivityPolicy.onKaraokeStateChanged(
+                current = bitPerfectAndRawOffloadInput,
+                nextEnabled = true,
+                nextHoldingAudio = true
+            ).banner
+        )
+        val suppressedBoth = KaraokeExclusivityPolicy.evaluate(
+            bitPerfectAndRawOffloadInput.copy(isKaraokeEnabled = true, isKaraokeSessionHoldingAudio = true)
+        )
+        assertFalse(suppressedBoth.isBitPerfectEffective)
+        assertFalse(suppressedBoth.isAudioOffloadActive)
+
+        val bitPerfectAndLiteOffload = KaraokeExclusivityPolicy.onKaraokeStateChanged(
+            current = KaraokeExclusivityInput(
+                rawAudioRoutingMode = AUDIO_ROUTING_BIT_PERFECT,
+                batterySaverEnabled = true,
+                batterySaverMode = BATTERY_SAVER_AUTO
+            ),
+            nextEnabled = true,
+            nextHoldingAudio = true
+        )
+        assertEquals(KaraokeBannerEvent.PausedBitPerfect, bitPerfectAndLiteOffload.banner)
 
         val neither = KaraokeExclusivityPolicy.onKaraokeStateChanged(
             current = KaraokeExclusivityInput(),
@@ -139,6 +194,23 @@ class KaraokeExclusivityPolicyTest {
             nextHoldingAudio = true
         )
         assertNull(neither.banner)
+
+        assertEquals(
+            KaraokeBannerEvent.PausedLiteModeOffload,
+            KaraokeExclusivityPolicy.resolvePausedBanner(
+                rawAudioRoutingMode = AUDIO_ROUTING_DEFAULT,
+                rawAudioOffloadEnabled = false,
+                isOffloadEnforcedByLiteMode = true
+            )
+        )
+        assertEquals(
+            KaraokeBannerEvent.PausedBitPerfect,
+            KaraokeExclusivityPolicy.resolvePausedBanner(
+                rawAudioRoutingMode = AUDIO_ROUTING_BIT_PERFECT,
+                rawAudioOffloadEnabled = true,
+                isOffloadEnforcedByLiteMode = true
+            )
+        )
     }
 
     @Test
@@ -254,6 +326,62 @@ class KaraokeExclusivityPolicyTest {
         val decision = KaraokeExclusivityPolicy.requestBatterySaverEnableOffload(active, true)
         assertEquals(KaraokePreemptReason.LITE_MODE_OFFLOAD, decision.preemptReason)
         assertEquals(true, decision.nextBatterySaverEnableOffload)
+    }
+
+    @Test
+    fun `shadowed offload actions do not preempt karaoke while bit-perfect is selected`() {
+        val active = KaraokeExclusivityInput(
+            rawAudioRoutingMode = AUDIO_ROUTING_BIT_PERFECT,
+            rawAudioOffloadEnabled = true,
+            batterySaverEnabled = true,
+            batterySaverMode = BATTERY_SAVER_AUTO,
+            batterySaverEnableOffload = false,
+            isKaraokeEnabled = true,
+            isKaraokeSessionHoldingAudio = true
+        )
+
+        val offloadOn = KaraokeExclusivityPolicy.requestAudioOffloadEnabled(active, true)
+        assertFalse(offloadOn.shouldForceDisableKaraoke)
+        assertNull(offloadOn.banner)
+        assertNull(offloadOn.nextRawAudioOffloadEnabled)
+
+        val offloadOff = KaraokeExclusivityPolicy.requestAudioOffloadEnabled(active, false)
+        assertFalse(offloadOff.shouldForceDisableKaraoke)
+        assertNull(offloadOff.banner)
+        assertNull(offloadOff.nextRawAudioOffloadEnabled)
+
+        val restoreLite = KaraokeExclusivityPolicy.requestRestoreLiteModeOffload(active)
+        assertFalse(restoreLite.shouldForceDisableKaraoke)
+        assertNull(restoreLite.banner)
+
+        val manualBase = active.copy(batterySaverEnabled = false, batterySaverMode = BATTERY_SAVER_MANUAL)
+        val enableLite = KaraokeExclusivityPolicy.requestBatterySaverEnabled(
+            manualBase.copy(batterySaverMode = BATTERY_SAVER_AUTO),
+            true
+        )
+        assertFalse(enableLite.shouldForceDisableKaraoke)
+        assertEquals(true, enableLite.nextBatterySaverEnabled)
+        assertFalse(KaraokeExclusivityPolicy.evaluate(manualBase.apply(enableLite)).isAudioOffloadActive)
+
+        val toAuto = KaraokeExclusivityPolicy.requestBatterySaverMode(
+            manualBase.copy(batterySaverEnabled = true),
+            BATTERY_SAVER_AUTO
+        )
+        assertFalse(toAuto.shouldForceDisableKaraoke)
+        assertEquals(BATTERY_SAVER_AUTO, toAuto.nextBatterySaverMode)
+
+        val manualOffload = KaraokeExclusivityPolicy.requestBatterySaverEnableOffload(
+            manualBase.copy(batterySaverEnabled = true),
+            true
+        )
+        assertFalse(manualOffload.shouldForceDisableKaraoke)
+        assertEquals(true, manualOffload.nextBatterySaverEnableOffload)
+        assertFalse(KaraokeExclusivityPolicy.evaluate(manualBase.copy(batterySaverEnabled = true).apply(manualOffload)).isAudioOffloadActive)
+
+        // Explicitly re-selecting Bit-Perfect itself still preempts Karaoke as expected.
+        val bitPerfect = KaraokeExclusivityPolicy.requestAudioRoutingMode(active, AUDIO_ROUTING_BIT_PERFECT)
+        assertEquals(KaraokePreemptReason.BIT_PERFECT, bitPerfect.preemptReason)
+        assertEquals(KaraokeBannerEvent.PreemptedByBitPerfect, bitPerfect.banner)
     }
 
     @Test

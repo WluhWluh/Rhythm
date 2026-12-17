@@ -2317,6 +2317,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
             }
             transition.banner
         }
+        // Post outside karaokeExclusivityLock to avoid re-entrancy with banner collectors.
         banner?.let(KaraokeBannerNotifier::post)
     }
 
@@ -2357,6 +2358,8 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
             updateDerivedSettings()
             handler = if (decision.shouldForceDisableKaraoke) karaokeForceDisableHandler else null
         }
+        // Invoke outside karaokeExclusivityLock to avoid lock-order inversion or re-entrancy with
+        // the separation coordinator's stateLock and banner collectors.
         handler?.invoke()
         decision.banner?.let(KaraokeBannerNotifier::post)
     }

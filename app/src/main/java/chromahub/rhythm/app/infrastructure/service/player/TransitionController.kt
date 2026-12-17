@@ -133,6 +133,8 @@ class TransitionController(
         }
     }
 
+    // Use effective Bit-Perfect state (suppressed while Karaoke is active) while keeping
+    // Lite Mode's raw offload flag so Lite Mode's lock on crossfade stays intact.
     private fun isBitPerfectActive(): Boolean = appSettings.isBitPerfectEffective.value
 
     private fun isOffloadEnforced(): Boolean = appSettings.isOffloadEnforcedByLiteMode.value
@@ -175,10 +177,16 @@ class TransitionController(
             newPlayer.addListener(listener)
 
             val currentItem = newPlayer.currentMediaItem
-            if (currentItem != null) {
-                if (currentState == TransitionState.TRANSITIONING) {
+            if (currentState == TransitionState.TRANSITIONING) {
+                if (currentItem != null) {
                     pendingScheduleMediaItem = currentItem
-                } else if (canSchedule(newPlayer)) {
+                }
+            } else {
+                // Why cancel here: a non-transition swap (such as rebuilding ExoPlayer on a
+                // float-output boundary) releases the previously observed player, so any polling
+                // coroutine holding that reference must stop and reschedule on newPlayer.
+                cancelPendingTransition()
+                if (currentItem != null && canSchedule(newPlayer)) {
                     scheduleTransitionFor(currentItem)
                 }
             }
@@ -541,7 +549,8 @@ class TransitionController(
                 mediaItem = nextMediaItem,
                 targetIndex = targetIdx,
                 fullQueue = fullQueue,
-                shuffleIndices = shuffleIndices
+                shuffleIndices = shuffleIndices,
+                requiresTempoSync = RhythmPlayerEngine.requiresTempoSync(resolvedSettings)
             )
 
             if (transitionPoint <= player.currentPosition) {

@@ -44,6 +44,7 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import chromahub.rhythm.app.RhythmApplication
 import chromahub.rhythm.app.activities.MainActivity
+import chromahub.rhythm.app.infrastructure.audio.karaoke.RhythmKaraokeRuntime
 import chromahub.rhythm.app.infrastructure.audio.usb.BitPerfectUsbAudioOutputProvider
 import chromahub.rhythm.app.infrastructure.audio.usb.UsbBitPerfectPolicy
 import chromahub.rhythm.app.infrastructure.audio.usb.UsbMixerCandidate
@@ -1110,7 +1111,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             viperProcessor = rhythmViperProcessor,
             parametricEqProcessor = rhythmParametricEqProcessor,
             hapticsController = musicHapticsController,
-            preloadController = if (::preloadController.isInitialized) preloadController else null
+            preloadController = if (::preloadController.isInitialized) preloadController else null,
+            // Share the process-wide coordinator so Karaoke UI and both crossfade decks control
+            // the same native inference session and model repository across service restarts.
+            separationHooks = RhythmKaraokeRuntime.getPlaybackHooks(applicationContext)
         )
         rhythmPlayerEngine.initialize()
         serviceScope.launch {
@@ -1206,6 +1210,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     }
                     val currentIndex = player.currentMediaItemIndex
                     if (!changed) {
+                        // Skip snapshotting the full queue and calling addOrUpdateQueue when queue
+                        // structure is unchanged; only advance the bounded preload window.
                         if (currentIndex != C.INDEX_UNSET) {
                             preloadController.setPlayingIndex(currentIndex)
                         }
@@ -2703,6 +2709,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         return skipWithCrossfadeToIndex(nextIndex, isSkipPrevious = !toNext)
     }
 
+    // Use effective Bit-Perfect state (suppressed while Karaoke is active) while keeping
+    // Lite Mode's raw offload flag so Lite Mode's lock on crossfade stays intact.
     private fun isCrossfadeBlockedByRouting(): Boolean {
         return appSettings.isBitPerfectEffective.value || appSettings.isOffloadEnforcedByLiteMode.value
     }
@@ -2897,6 +2905,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             playerSwapListener = null
             rhythmPlayerEngine.release()
         }
+        // Release the shared native inference session, worker thread, and route monitor without
+        // closing the singleton DataStore or cancelling model transfers in Karaoke settings.
+        RhythmKaraokeRuntime.onPlaybackServiceDestroyed()
         
         // Release audio effects
         releaseAudioEffects()

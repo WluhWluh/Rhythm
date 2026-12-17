@@ -3522,11 +3522,11 @@
     <string name="karaoke_setup_required">Model not installed</string>
     <string name="karaoke_pauses_bit_perfect_hint">Pauses Bit-Perfect output while active</string>
     <string name="karaoke_pauses_audio_offload_hint">Pauses Audio Offload while active</string>
-    <string name="karaoke_pauses_bit_perfect_and_offload_hint">Pauses Bit-Perfect and Audio Offload while active</string>
+    <string name="karaoke_pauses_lite_mode_offload_hint">Pauses Lite Mode audio offload while active</string>
     <string name="karaoke_grace_standby_restore_hint">Standing by · paused audio mode will restore shortly</string>
     <string name="karaoke_banner_paused_bit_perfect">Bit-Perfect output paused while Karaoke is active</string>
     <string name="karaoke_banner_paused_audio_offload">Audio Offload paused while Karaoke is active</string>
-    <string name="karaoke_banner_paused_bit_perfect_and_offload">Bit-Perfect and Audio Offload paused while Karaoke is active</string>
+    <string name="karaoke_banner_paused_lite_mode_offload">Lite Mode audio offload paused while Karaoke is active</string>
     <string name="karaoke_banner_preempted_bit_perfect">Karaoke turned off to enable Bit-Perfect output</string>
     <string name="karaoke_banner_preempted_audio_offload">Karaoke turned off to enable Audio Offload</string>
     <string name="karaoke_banner_preempted_lite_mode_offload">Karaoke turned off for Lite Mode audio offload</string>

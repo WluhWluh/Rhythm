@@ -9,6 +9,8 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
+import chromahub.rhythm.app.shared.data.model.TransitionMode
+import chromahub.rhythm.app.shared.data.model.TransitionSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -95,5 +97,164 @@ class RhythmPlaybackParametersTest {
             // Expected: confirms that high-res PCM must be converted to 16-bit PCM for Sonic
             assertEquals(C.ENCODING_PCM_24BIT, e.inputAudioFormat.encoding)
         }
+    }
+
+    @Test
+    fun isPlaybackRateModified_respectsToleranceAndClamping() {
+        assertFalse(RhythmPlayerEngine.isPlaybackRateModified(1.0f, 1.0f))
+        assertFalse(RhythmPlayerEngine.isPlaybackRateModified(1.0005f, 0.9995f))
+        assertTrue(RhythmPlayerEngine.isPlaybackRateModified(1.25f, 1.0f))
+        assertTrue(RhythmPlayerEngine.isPlaybackRateModified(1.0f, 0.9f))
+        assertTrue(RhythmPlayerEngine.isPlaybackRateModified(0.1f, 1.0f))
+        assertTrue(RhythmPlayerEngine.isPlaybackRateModified(1.0f, 3.0f))
+    }
+
+    @Test
+    fun requiresTempoSync_matchesAutomixWindowAndSkipsManual() {
+        assertFalse(
+            RhythmPlayerEngine.requiresTempoSync(
+                TransitionSettings(mode = TransitionMode.OVERLAP, isManualSkip = false, tempoRatio = 1.0f)
+            )
+        )
+        assertFalse(
+            RhythmPlayerEngine.requiresTempoSync(
+                TransitionSettings(mode = TransitionMode.OVERLAP, isManualSkip = false, tempoRatio = 1.001f)
+            )
+        )
+        assertTrue(
+            RhythmPlayerEngine.requiresTempoSync(
+                TransitionSettings(mode = TransitionMode.OVERLAP, isManualSkip = false, tempoRatio = 1.03f)
+            )
+        )
+        assertTrue(
+            RhythmPlayerEngine.requiresTempoSync(
+                TransitionSettings(mode = TransitionMode.OVERLAP, isManualSkip = false, tempoRatio = 0.95f)
+            )
+        )
+        assertFalse(
+            RhythmPlayerEngine.requiresTempoSync(
+                TransitionSettings(mode = TransitionMode.OVERLAP, isManualSkip = false, tempoRatio = 1.08f)
+            )
+        )
+        assertFalse(
+            RhythmPlayerEngine.requiresTempoSync(
+                TransitionSettings(mode = TransitionMode.OVERLAP, isManualSkip = true, tempoRatio = 1.03f)
+            )
+        )
+    }
+
+    @Test
+    fun shouldRebuildForFloatOutputChange_handlesBoundariesWithoutUnnecessaryRebuilds() {
+        // Default users (float setting off, standard routing) never rebuild on rate/silence changes.
+        assertFalse(
+            RhythmPlayerEngine.shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = false,
+                floatSettingEnabled = false,
+                hiFiSupported = true,
+                isBitPerfectRouting = false,
+                requires16BitOnly = true
+            )
+        )
+        assertFalse(
+            RhythmPlayerEngine.shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = false,
+                floatSettingEnabled = false,
+                hiFiSupported = true,
+                isBitPerfectRouting = false,
+                requires16BitOnly = false
+            )
+        )
+
+        // Unsupported Hi-Fi devices stay 16-bit even when float output is requested.
+        assertFalse(
+            RhythmPlayerEngine.shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = false,
+                floatSettingEnabled = true,
+                hiFiSupported = false,
+                isBitPerfectRouting = false,
+                requires16BitOnly = false
+            )
+        )
+
+        // Float-enabled Hi-Fi deck rebuilds down to 16-bit when requires16BitOnly turns on,
+        // stays steady while it remains on, and rebuilds back to float once it turns off.
+        assertTrue(
+            RhythmPlayerEngine.shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = true,
+                floatSettingEnabled = true,
+                hiFiSupported = true,
+                isBitPerfectRouting = false,
+                requires16BitOnly = true
+            )
+        )
+        assertFalse(
+            RhythmPlayerEngine.shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = false,
+                floatSettingEnabled = true,
+                hiFiSupported = true,
+                isBitPerfectRouting = false,
+                requires16BitOnly = true
+            )
+        )
+        assertTrue(
+            RhythmPlayerEngine.shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = false,
+                floatSettingEnabled = true,
+                hiFiSupported = true,
+                isBitPerfectRouting = false,
+                requires16BitOnly = false
+            )
+        )
+        assertFalse(
+            RhythmPlayerEngine.shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = true,
+                floatSettingEnabled = true,
+                hiFiSupported = true,
+                isBitPerfectRouting = false,
+                requires16BitOnly = false
+            )
+        )
+
+        // Bit-Perfect routing never triggers a rebuild while active (rate/silence are forced off).
+        assertFalse(
+            RhythmPlayerEngine.shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = false,
+                floatSettingEnabled = false,
+                hiFiSupported = true,
+                isBitPerfectRouting = true,
+                requires16BitOnly = false
+            )
+        )
+        assertFalse(
+            RhythmPlayerEngine.shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = true,
+                floatSettingEnabled = true,
+                hiFiSupported = true,
+                isBitPerfectRouting = true,
+                requires16BitOnly = true
+            )
+        )
+
+        // Leaving Bit-Perfect with floatSettingEnabled=false avoids disrupting 1.0x playback
+        // (e.g. seamless Karaoke preemption), but tears down the inherited float sink if
+        // 16-bit processing (speed/pitch/skip-silence) is active.
+        assertFalse(
+            RhythmPlayerEngine.shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = true,
+                floatSettingEnabled = false,
+                hiFiSupported = true,
+                isBitPerfectRouting = false,
+                requires16BitOnly = false
+            )
+        )
+        assertTrue(
+            RhythmPlayerEngine.shouldRebuildForFloatOutputChange(
+                configuredFloatOutput = true,
+                floatSettingEnabled = false,
+                hiFiSupported = true,
+                isBitPerfectRouting = false,
+                requires16BitOnly = true
+            )
+        )
     }
 }

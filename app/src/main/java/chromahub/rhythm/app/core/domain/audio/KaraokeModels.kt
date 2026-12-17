@@ -179,7 +179,7 @@ interface KaraokeController {
 }
 
 /**
- * Default placeholder controller used before `media3-causal-separation` is wired.
+ * No-op placeholder controller for Compose previews and unit tests without a playback runtime.
  *
  * Keeps the model state truthfully reported as missing (`Not installed`) so the UI never pretends
  * real-time separation is running without a backend runtime.

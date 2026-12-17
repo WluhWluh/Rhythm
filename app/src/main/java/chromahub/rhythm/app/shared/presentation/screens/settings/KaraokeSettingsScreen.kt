@@ -88,8 +88,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import chromahub.rhythm.app.R
-import chromahub.rhythm.app.core.domain.audio.AUDIO_ROUTING_BIT_PERFECT
+import chromahub.rhythm.app.core.domain.audio.KaraokeBannerEvent
 import chromahub.rhythm.app.core.domain.audio.KaraokeController
+import chromahub.rhythm.app.core.domain.audio.KaraokeExclusivityPolicy
 import chromahub.rhythm.app.core.domain.audio.KaraokeLocalModelState
 import chromahub.rhythm.app.core.domain.audio.KaraokeMixCurve
 import chromahub.rhythm.app.core.domain.audio.KaraokeModelSpec
@@ -132,8 +133,11 @@ fun KaraokeSettingsScreen(
     val isKaraokeHoldingAudio by appSettings.isKaraokeSessionHoldingAudio.collectAsState()
     val hapticFeedback = LocalHapticFeedback.current
 
-    val willPauseBitPerfect = rawRoutingMode == AUDIO_ROUTING_BIT_PERFECT
-    val willPauseOffload = rawAudioOffloadEnabled || isOffloadEnforcedByLiteMode
+    val effectivePausedBanner = KaraokeExclusivityPolicy.resolvePausedBanner(
+        rawAudioRoutingMode = rawRoutingMode,
+        rawAudioOffloadEnabled = rawAudioOffloadEnabled,
+        isOffloadEnforcedByLiteMode = isOffloadEnforcedByLiteMode
+    )
 
     var modelExpanded by rememberSaveable { mutableStateOf(false) }
     var appliedInitialAutoExpand by rememberSaveable { mutableStateOf(false) }
@@ -144,6 +148,8 @@ fun KaraokeSettingsScreen(
         onPauseOrDispose {}
     }
 
+    // Wait for initial state hydration before auto-expanding so the Model section does not flash
+    // open while an already-installed model is still being checked.
     LaunchedEffect(uiState.isHydrating) {
         if (!uiState.isHydrating && !appliedInitialAutoExpand) {
             appliedInitialAutoExpand = true
@@ -167,14 +173,17 @@ fun KaraokeSettingsScreen(
     val headerSubtitle = when {
         uiState.isHydrating -> stringResource(R.string.karaoke_summary_checking)
         !uiState.enabled && !uiState.isModelReady -> stringResource(R.string.karaoke_setup_required)
-        !uiState.enabled && isKaraokeHoldingAudio && (willPauseBitPerfect || willPauseOffload) ->
+        !uiState.enabled && isKaraokeHoldingAudio && effectivePausedBanner != null ->
             stringResource(R.string.karaoke_grace_standby_restore_hint)
-        !uiState.enabled && willPauseBitPerfect && willPauseOffload ->
-            stringResource(R.string.karaoke_pauses_bit_perfect_and_offload_hint)
-        !uiState.enabled && willPauseBitPerfect ->
-            stringResource(R.string.karaoke_pauses_bit_perfect_hint)
-        !uiState.enabled && willPauseOffload ->
-            stringResource(R.string.karaoke_pauses_audio_offload_hint)
+        !uiState.enabled -> when (effectivePausedBanner) {
+            KaraokeBannerEvent.PausedBitPerfect ->
+                stringResource(R.string.karaoke_pauses_bit_perfect_hint)
+            KaraokeBannerEvent.PausedLiteModeOffload ->
+                stringResource(R.string.karaoke_pauses_lite_mode_offload_hint)
+            KaraokeBannerEvent.PausedAudioOffload ->
+                stringResource(R.string.karaoke_pauses_audio_offload_hint)
+            else -> null
+        }
         else -> null
     }
 
@@ -339,6 +348,7 @@ private fun KaraokeMixCard(
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .padding(16.dp)
     ) {
+        // Keep Vocals on the left and Accompaniment on the right to match the 0f..1f slider in RTL locales.
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -550,6 +560,7 @@ private fun KaraokeModelSectionContent(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     var sourceMode by remember { mutableStateOf(KaraokeModelSourceMode.OFFICIAL_URL) }
+    // Remember the last URL mode so the field keeps its text during AnimatedVisibility exit to LOCAL_FILE.
     var lastUrlMode by remember { mutableStateOf(KaraokeModelSourceMode.OFFICIAL_URL) }
     var customUrlInput by remember { mutableStateOf("") }
     var sourceMenuExpanded by remember { mutableStateOf(false) }
@@ -694,6 +705,7 @@ private fun KaraokeModelSectionContent(
                         },
                         onValueChange = { input ->
                             if (!isOfficialUrl) {
+                                // Strip line breaks from pasted URLs while keeping a fixed wrapped 3-line display box.
                                 customUrlInput = input.replace("\n", "").replace("\r", "")
                             }
                         },

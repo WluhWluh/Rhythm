@@ -7,7 +7,6 @@ package chromahub.rhythm.app.infrastructure.audio.karaoke
 
 import android.content.Context
 import chromahub.rhythm.app.core.domain.audio.KaraokeController
-import chromahub.rhythm.app.core.domain.audio.StubKaraokeController
 import chromahub.rhythm.app.shared.data.model.AppSettings
 
 /**
@@ -21,7 +20,10 @@ object KaraokeControllerRegistry {
     fun get(context: Context): KaraokeController {
         instance?.let { return it }
         return synchronized(this) {
-            instance ?: StubKaraokeController().also { created ->
+            // Why resolve RhythmKaraokeRuntime directly instead of a stub: Compose screens cache
+            // the returned controller via remember(), so returning a placeholder before
+            // MediaPlaybackService starts would keep the UI pinned to a non-functional stub.
+            instance ?: RhythmKaraokeRuntime.getController(context.applicationContext).also { created ->
                 instance = created
                 AppSettings.getInstance(context.applicationContext)
                     .setKaraokeForceDisableHandler(created::forceDisableNow)
@@ -30,8 +32,8 @@ object KaraokeControllerRegistry {
     }
 
     /**
-     * Replaces the default placeholder with a real playback-backed controller and binds preemption
-     * callbacks into [AppSettings].
+     * Replaces the active controller (for example in tests) and binds preemption callbacks into
+     * [AppSettings].
      */
     fun install(context: Context, controller: KaraokeController) {
         synchronized(this) {

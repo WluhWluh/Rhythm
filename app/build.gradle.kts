@@ -270,6 +270,8 @@ dependencies {
     implementation(libs.androidx.media3.datasource.okhttp)
     implementation(libs.androidx.media3.exoplayer.midi)
     implementation(libs.org.jellyfin.media3.ffmpeg.decoder)
+    implementation(libs.separation.core)
+    implementation(libs.separation.media3)
     
     // Icons - Material Symbols variable font (res/font/material_symbols_outlined.ttf)
     // Replaces the deprecated material-icons-extended library for faster build times

@@ -345,7 +345,10 @@ fun EqualizerScreen(
     val isBassBoostAvailableState by viewModel.isBassBoostAvailable.collectAsState()
 
     val appSettings = remember { AppSettings.getInstance(context) }
-    val isBitPerfectActive by appSettings.isBitPerfectEffective.collectAsState()
+    val audioRoutingMode by appSettings.audioRoutingMode.collectAsState()
+    // Use raw routing mode (matching isOffloadEnforced) so EQ/Bass/Virtualizer stay locked while
+    // Karaoke temporarily pauses Bit-Perfect.
+    val isBitPerfectActive = audioRoutingMode == "app"
     val isAudioOffloadActive by appSettings.isAudioOffloadActive.collectAsState()
     val isOffloadEnforced by appSettings.isOffloadEnforcedByLiteMode.collectAsState()
 

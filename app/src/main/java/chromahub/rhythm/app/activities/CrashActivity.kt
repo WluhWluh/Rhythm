@@ -550,12 +550,14 @@ class CrashActivity : AppCompatActivity() {
 
         fun start(context: Context, crashLog: String) {
             val intent = Intent(context, CrashActivity::class.java).apply {
+                // Truncate as defense-in-depth against Binder TransactionTooLargeException for direct callers.
                 putExtra(EXTRA_CRASH_LOG, CrashReporter.truncateCrashLog(crashLog))
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             }
             try {
                 context.startActivity(intent)
             } catch (e: Exception) {
+                // Swallow launch failures to avoid a secondary crash while handing off to :crash_process.
                 Log.e("CrashActivity", "Failed to launch CrashActivity", e)
             }
         }

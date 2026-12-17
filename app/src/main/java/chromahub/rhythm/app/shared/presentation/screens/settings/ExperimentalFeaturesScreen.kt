@@ -212,7 +212,9 @@ fun LabsSettingsScreen(
     val rawAudioRoutingMode by appSettings.audioRoutingMode.collectAsState()
     val audioRoutingMode by appSettings.effectiveAudioRoutingMode.collectAsState()
     val isKaraokeHoldingAudio by appSettings.isKaraokeSessionHoldingAudio.collectAsState()
-    val isBitPerfect = audioRoutingMode == "app"
+    // Use raw routing mode so Sample Rate Cap, Surround Downmix, and Music Haptics stay locked
+    // while Karaoke temporarily pauses Bit-Perfect (the routing row itself still shows Paused).
+    val isBitPerfect = rawAudioRoutingMode == "app"
     var showAudioRoutingDialog by remember { mutableStateOf(false) }
 
     val playbackPrefs = remember(appSettings) { appSettings.playbackPrefs }

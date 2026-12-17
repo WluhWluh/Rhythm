@@ -75,6 +75,7 @@ fun TopFloatingBanner(
     }
     var exitTransition by remember { mutableStateOf(defaultExit) }
 
+    // Key on resetKey so a new banner replacing a partially swiped or dismissed one snaps back to center.
     LaunchedEffect(visible, resetKey) {
         if (visible) {
             swipeOffsetX.snapTo(0f)

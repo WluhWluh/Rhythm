@@ -74,6 +74,8 @@ object CrashReporter {
             val crashLog = truncateCrashLog(builder.toString())
 
             Log.e(TAG, "Uncaught exception on thread ${thread.name}: $crashLog")
+            // Isolate persistence and IPC failures so an uncaught exception always reaches process
+            // termination below instead of leaving the crashed process wedged.
             try {
                 appSettings.addCrashLogEntry(crashLog) // Add to crash log history
             } catch (t: Throwable) {

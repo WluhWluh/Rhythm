@@ -177,8 +177,14 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
     val batterySaverDisableMarquee by appSettings.batterySaverDisableMarquee.collectAsState()
     val batterySaverDisableLosslessArtwork by appSettings.batterySaverDisableLosslessArtwork.collectAsState()
     val batterySaverDisableAutoFetchArtwork by appSettings.batterySaverDisableAutoFetchArtwork.collectAsState()
+    val rawAudioRoutingMode by appSettings.audioRoutingMode.collectAsState()
+    val isBitPerfect = rawAudioRoutingMode == "app"
+    val isKaraokeEnabled by appSettings.isKaraokeEnabled.collectAsState()
     val isKaraokeHoldingAudio by appSettings.isKaraokeSessionHoldingAudio.collectAsState()
-    val isManualOffloadPausedByKaraoke = isKaraokeHoldingAudio && batterySaverEnableOffload
+    // When Bit-Perfect is selected it already overrides Lite Mode offload in playback; keep the
+    // disabled Auto offload row locked instead of unlocking it as "paused by Karaoke".
+    val isKaraokeAffectingOffload = isKaraokeHoldingAudio && !isBitPerfect
+    val isManualOffloadPausedByKaraoke = isKaraokeAffectingOffload && batterySaverEnableOffload
 
     CollapsibleHeaderScreen(
         title = stringResource(R.string.performancesettingsscreen_performance),
@@ -295,18 +301,18 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
                                         item = SettingItem(
                                             icon = MaterialSymbolIcon("bolt"),
                                             title = stringResource(R.string.performancesettingsscreen_enable_audio_offload),
-                                            description = if (isKaraokeHoldingAudio) {
+                                            description = if (isKaraokeAffectingOffload) {
                                                 context.getString(R.string.karaoke_paused_while_active)
                                             } else {
                                                 context.getString(R.string.performancesettingsscreen_offload_detail)
                                             },
-                                            toggleState = !isKaraokeHoldingAudio,
+                                            toggleState = !isKaraokeAffectingOffload,
                                             onToggleChange = { enabled ->
-                                                if (enabled && isKaraokeHoldingAudio) {
+                                                if (enabled && isKaraokeAffectingOffload) {
                                                     appSettings.requestRestoreLiteModeOffload()
                                                 }
                                             },
-                                            enabled = isKaraokeHoldingAudio
+                                            enabled = isKaraokeAffectingOffload
                                         )
                                     ),
                                     toMaterial3SettingsItem(
@@ -371,10 +377,11 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
                                             title = stringResource(R.string.performancesettingsscreen_enable_audio_offload),
                                             description = when {
                                                 isManualOffloadPausedByKaraoke -> context.getString(R.string.karaoke_paused_while_active)
-                                                isKaraokeHoldingAudio -> context.getString(R.string.karaoke_turns_off_when_enabled)
+                                                // Omit during grace standby (Karaoke is already off) or when Bit-Perfect masks offload.
+                                                isKaraokeEnabled && !isBitPerfect -> context.getString(R.string.karaoke_turns_off_when_enabled)
                                                 else -> context.getString(R.string.performancesettingsscreen_enable_audio_offload_desc)
                                             },
-                                            toggleState = if (isKaraokeHoldingAudio) false else batterySaverEnableOffload,
+                                            toggleState = if (isKaraokeAffectingOffload) false else batterySaverEnableOffload,
                                             onToggleChange = { appSettings.requestBatterySaverEnableOffload(it) }
                                         )
                                     ),

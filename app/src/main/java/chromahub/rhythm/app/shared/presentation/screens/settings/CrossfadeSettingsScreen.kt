@@ -74,7 +74,10 @@ fun CrossfadeSettingsScreen(
     val crossfadeOnSkip by appSettings.crossfadeOnSkip.collectAsState()
     val isAudioOffloadActive by appSettings.isAudioOffloadActive.collectAsState()
     val isOffloadEnforced by appSettings.isOffloadEnforcedByLiteMode.collectAsState()
-    val isBitPerfect by appSettings.isBitPerfectEffective.collectAsState()
+    val audioRoutingMode by appSettings.audioRoutingMode.collectAsState()
+    // Use raw routing mode (matching isOffloadEnforced) so Crossfade stays locked while Karaoke
+    // temporarily pauses Bit-Perfect.
+    val isBitPerfect = audioRoutingMode == "app"
 
     CollapsibleHeaderScreen(
         title = context.getString(R.string.settings_crossfade),

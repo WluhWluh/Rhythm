@@ -42,6 +42,7 @@ fun AudioRoutingDialog(
 ) {
     val rawRoutingMode by appSettings.audioRoutingMode.collectAsState()
     val routingMode by appSettings.effectiveAudioRoutingMode.collectAsState()
+    val isKaraokeEnabled by appSettings.isKaraokeEnabled.collectAsState()
     val isKaraokeHoldingAudio by appSettings.isKaraokeSessionHoldingAudio.collectAsState()
     val isBitPerfectPausedByKaraoke = isKaraokeHoldingAudio && rawRoutingMode == "app"
     val sheetState = rememberBottomSheetState(
@@ -90,7 +91,9 @@ fun AudioRoutingDialog(
                         context.getString(R.string.audio_routing_app),
                         when {
                             isBitPerfectPausedByKaraoke -> context.getString(R.string.karaoke_paused_while_active)
-                            isKaraokeHoldingAudio -> context.getString(R.string.karaoke_turns_off_when_enabled)
+                            // Only warn while Karaoke is turned on; during the post-disable grace
+                            // window Karaoke is already off and tapping still releases it silently.
+                            isKaraokeEnabled -> context.getString(R.string.karaoke_turns_off_when_enabled)
                             else -> context.getString(R.string.audio_routing_app_desc)
                         },
                         RhythmIcons.Devices.Usb
