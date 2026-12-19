@@ -518,6 +518,13 @@ fun PlayerScreen(
                     android.util.Log.e("PlayerScreen", "Failed to navigate to equalizer", e)
                 }
             },
+            onOpenKaraokeSetup = {
+                try {
+                    navController.navigate(Screen.TunerKaraoke.route)
+                } catch (e: Exception) {
+                    android.util.Log.e("PlayerScreen", "Failed to navigate to karaoke", e)
+                }
+            },
             onSleepTimer = { showSleepTimerBottomSheet = true },
             onAddToPlaylist = { showAddToPlaylistSheetInternal = true },
             onShareFile = openShareSheet,

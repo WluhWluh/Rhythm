@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.navigation.NavController
 import chromahub.rhythm.app.R
+import chromahub.rhythm.app.core.domain.audio.KaraokeMixCurve
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.ExtraControlBottomSheet
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.AddToPlaylistBottomSheet
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.PlaybackBottomSheet
@@ -306,6 +307,7 @@ fun ExpressivePlayerScreen(
     onPlaybackSpeed: () -> Unit = {},
     onPlaybackPitch: () -> Unit = {},
     onEqualizer: () -> Unit = {},
+    onOpenKaraokeSetup: () -> Unit = {},
     onSleepTimer: () -> Unit = {},
     onAddToPlaylist: () -> Unit = {},
     onShareFile: () -> Unit = {},
@@ -340,6 +342,7 @@ fun ExpressivePlayerScreen(
     val playerArtworkColorIgnoreTheme by appSettings.playerArtworkColorIgnoreTheme.collectAsState()
     val playerMergeControlsToBottom by appSettings.playerMergeControlsToBottom.collectAsState()
     val playerShowSeekButtons by appSettings.playerShowSeekButtons.collectAsState()
+    val playerKaraokeSlider by appSettings.playerKaraokeSlider.collectAsState()
     val playerSeekIntervalSeconds by appSettings.playerSeekIntervalSeconds.collectAsState()
     val playerShowAudioQualityBadges by appSettings.playerShowAudioQualityBadges.collectAsState()
     val expressiveQualityBadgeAlwaysVisible by appSettings.expressiveQualityBadgeAlwaysVisible.collectAsState()
@@ -599,6 +602,53 @@ fun ExpressivePlayerScreen(
         true
     }
     val showBottomButtons = showPlayerControls
+    // Reuse the Material play-button quick blend intent/sync pipeline. The Expressive play button
+    // enters slider mode whenever lyrics and the secondary controls are both visible.
+    val quickBlendUi = rememberKaraokeQuickBlendUiState()
+    val karaokeBlend = quickBlendUi.blend
+    val playButtonSliderMode = playerKaraokeSlider && lyricsVisible && showPlayerControls
+    var showKaraokeStartupFailedDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(quickBlendUi.startupFailureToken) {
+        if (quickBlendUi.startupFailureToken > 0) {
+            showKaraokeStartupFailedDialog = true
+        }
+    }
+    if (showKaraokeStartupFailedDialog) {
+        KaraokeSliderStartupFailedDialog(
+            onDismissRequest = { showKaraokeStartupFailedDialog = false },
+            onSetUp = {
+                showKaraokeStartupFailedDialog = false
+                onOpenKaraokeSetup()
+            },
+            onDisable = {
+                showKaraokeStartupFailedDialog = false
+                appSettings.setPlayerKaraokeSlider(false)
+            }
+        )
+    }
+    val onVocalEndpointClick = remember(quickBlendUi, context, haptic) {
+        {
+            HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+            quickBlendUi.onEndpointClick(KaraokeMixCurve.PURE_VOCAL_BLEND)
+        }
+    }
+    val onAccompanimentEndpointClick = remember(quickBlendUi, context, haptic) {
+        {
+            HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+            quickBlendUi.onEndpointClick(KaraokeMixCurve.PURE_ACCOMP_BLEND)
+        }
+    }
+    val onBlendDragStart = remember(quickBlendUi) { { quickBlendUi.onBlendDragStart() } }
+    val onBlendPreview = remember(quickBlendUi) {
+        { requested: Float -> quickBlendUi.onBlendPreview(requested) }
+    }
+    val onBlendDragEnd = remember(quickBlendUi) {
+        { requested: Float -> quickBlendUi.onBlendDragEnd(requested) }
+    }
+    val onBlendDragCancel = remember(quickBlendUi) { { quickBlendUi.onBlendDragCancel() } }
+    val onBlendSnapHaptic = remember(context, haptic) {
+        { HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY) }
+    }
 
     // Slow, smooth staggered entrance: a long linear drive read exclusively inside graphicsLayer
     // blocks so drag/expand animations move smoothly without full-tree Compose recomposition.
@@ -1598,7 +1648,18 @@ fun ExpressivePlayerScreen(
                                             containerColor = playButtonContainerColor,
                                             contentColor = playButtonContentColor,
                                             size = controlButtonSize,
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f),
+                                            sliderMode = playButtonSliderMode,
+                                            sliderBlend = karaokeBlend,
+                                            sliderTrackColor = skipButtonContainerColor,
+                                            sliderTrackIconColor = skipButtonContentColor.copy(alpha = 0.3f),
+                                            onVocalEndpointClick = onVocalEndpointClick,
+                                            onAccompanimentEndpointClick = onAccompanimentEndpointClick,
+                                            onBlendDragStart = onBlendDragStart,
+                                            onBlendPreview = onBlendPreview,
+                                            onBlendDragEnd = onBlendDragEnd,
+                                            onBlendDragCancel = onBlendDragCancel,
+                                            onBlendSnapHaptic = onBlendSnapHaptic
                                         )
                                         RhythmControlButton(
                                             onClick = { HapticUtils.performHapticFeedback(context, haptic, HapticType.MEDIUM); onSkipNext() },

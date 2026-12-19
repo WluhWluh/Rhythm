@@ -25,6 +25,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOut
+import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
@@ -69,6 +70,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -124,6 +126,8 @@ import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -140,6 +144,7 @@ import androidx.core.view.WindowCompat
 import androidx.media3.common.Player
 import androidx.navigation.NavController
 import chromahub.rhythm.app.R
+import chromahub.rhythm.app.core.domain.audio.KaraokeMixCurve
 import chromahub.rhythm.app.features.local.presentation.navigation.Screen
 import chromahub.rhythm.app.features.local.presentation.screens.LibraryTab
 import chromahub.rhythm.app.network.CanvasArtwork
@@ -170,6 +175,7 @@ import chromahub.rhythm.app.shared.presentation.components.common.AutoScrollingT
 import chromahub.rhythm.app.shared.presentation.components.common.ExpressivePlayerControlGroup
 import chromahub.rhythm.app.shared.presentation.components.common.ExpressiveShapeTarget
 import chromahub.rhythm.app.shared.presentation.components.common.M3CircularLoader
+import chromahub.rhythm.app.shared.presentation.components.common.PlayExpansionOvershootPeakMs
 import chromahub.rhythm.app.shared.presentation.components.common.M3LinearLoader
 import chromahub.rhythm.app.shared.presentation.components.common.ProgressStyle
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmButtonSize
@@ -208,6 +214,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @Stable
@@ -966,12 +973,14 @@ fun MaterialPlayerScreen(
                             showLoaderInPlayPauseButton = showLoaderInPlayPauseButton,
                             progress = progress,
                             showSecondaryLyricsChrome = showSecondaryLyricsChrome,
+                            lyricsActive = lyricsActive,
                             materialMoveControlsUp = materialMoveControlsUp,
                             animatedSwipeOffsetProvider = { animatedSwipeOffsetState.value },
                             localEntranceProvider = localEntranceProvider,
                             metrics = metrics,
                             appSettings = appSettings,
                             musicViewModel = musicViewModel,
+                            navController = navController,
                             onPlayPause = onPlayPause,
                             onSeek = onSeek,
                             actions = actions
@@ -2886,22 +2895,66 @@ private fun MaterialPlayerPlaybackControls(
     showLoaderInPlayPauseButton: Boolean,
     progress: () -> Float,
     showSecondaryLyricsChrome: Boolean,
+    lyricsActive: Boolean,
     materialMoveControlsUp: Boolean,
     animatedSwipeOffsetProvider: () -> Float,
     localEntranceProvider: () -> Float,
     metrics: MaterialPlayerLayoutMetrics,
     appSettings: AppSettings,
     musicViewModel: chromahub.rhythm.app.viewmodel.MusicViewModel,
+    navController: NavController,
     onPlayPause: () -> Unit,
     onSeek: (Float) -> Unit,
     actions: MaterialPlayerActions
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val quickBlendUi = rememberKaraokeQuickBlendUiState()
+    val karaokeBlend = quickBlendUi.blend
+    var showKaraokeStartupFailedDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(quickBlendUi.startupFailureToken) {
+        if (quickBlendUi.startupFailureToken > 0) {
+            showKaraokeStartupFailedDialog = true
+        }
+    }
+    if (showKaraokeStartupFailedDialog) {
+        KaraokeSliderStartupFailedDialog(
+            onDismissRequest = { showKaraokeStartupFailedDialog = false },
+            onSetUp = {
+                showKaraokeStartupFailedDialog = false
+                try {
+                    navController.navigate(Screen.TunerKaraoke.route)
+                } catch (e: Exception) {
+                    android.util.Log.e("MaterialPlayerScreen", "Failed to navigate to karaoke", e)
+                }
+            },
+            onDisable = {
+                showKaraokeStartupFailedDialog = false
+                appSettings.setPlayerKaraokeSlider(false)
+            }
+        )
+    }
+    val handleEndpointClick: (Float) -> Unit = remember(quickBlendUi) {
+        { endpoint -> quickBlendUi.onEndpointClick(endpoint) }
+    }
+    val handleBlendDragStart: () -> Unit = remember(quickBlendUi) {
+        { quickBlendUi.onBlendDragStart() }
+    }
+    val handleBlendPreview: (Float) -> Unit = remember(quickBlendUi) {
+        { requested -> quickBlendUi.onBlendPreview(requested) }
+    }
+    val handleBlendDragEnd: (Float) -> Unit = remember(quickBlendUi) {
+        { requested -> quickBlendUi.onBlendDragEnd(requested) }
+    }
+    val handleBlendDragCancel: () -> Unit = remember(quickBlendUi) {
+        { quickBlendUi.onBlendDragCancel() }
+    }
     val useHoursFormat by appSettings.useHoursInTimeFormat.collectAsState()
     val showRemainingTime by appSettings.showRemainingTime.collectAsState()
     val playerShowSeekButtons by appSettings.playerShowSeekButtons.collectAsState()
+    val playerKaraokeSlider by appSettings.playerKaraokeSlider.collectAsState()
     val playerSeekIntervalSeconds by appSettings.playerSeekIntervalSeconds.collectAsState()
+    val playerLyricsTransition by appSettings.playerLyricsTransition.collectAsState()
     val playerProgressStyle by appSettings.playerProgressStyle.collectAsState()
     val playerProgressThumbStyle by appSettings.playerProgressThumbStyle.collectAsState()
     val playerProgressThumbRotate by appSettings.playerProgressThumbRotate.collectAsState()
@@ -2915,6 +2968,64 @@ private fun MaterialPlayerPlaybackControls(
     val progressValue = progress().coerceIn(0f, 1f)
     val currentTimeMs by musicViewModel.currentPositionMs.collectAsState()
     val canSeek = totalTimeMs > 0
+    // Why hide ±seek buttons in lyrics view: the lyrics view keeps the play/pause slot wide for
+    // the separation slider, while cover view retains the existing five-slot layout. Matching the
+    // lyrics/cover view-switch enter duration keeps both transitions visually in sync.
+    val lyricsViewSwitchDurationMs = if (playerLyricsTransition == 1) 380 else 340
+    // Hiding ±seek finishes together with the cover's fade-out exit rather than waiting for the
+    // lyrics enter transition to settle.
+    val lyricsCoverExitDurationMs = if (playerLyricsTransition == 1) 260 else 240
+    // Both the capsule enter and leave fade/slide timelines finish at the play button's own
+    // expansion/rebound overshoot peak so they no longer outlast the control row's elastic motion.
+    val quickSeekCapsuleMotionDurationMs = PlayExpansionOvershootPeakMs
+    // When Karaoke Slider is disabled, restore the untouched original control group: ±seek
+    // buttons stay in the five-slot layout in lyrics too, with no capsules or play widening.
+    val showSeekButtons = playerShowSeekButtons && canSeek &&
+        (!playerKaraokeSlider || !lyricsActive)
+    // Replacement ±seek capsules are centered as a pair beneath the bare progress bar, matching
+    // the Expressive quick-seek grouping. They appear over the ±seek hide window (cover exit) and
+    // disappear over the ±seek reveal / view-switch window.
+    val showSeekCapsules = playerKaraokeSlider && playerShowSeekButtons && canSeek && lyricsActive
+    val controlGroupHorizontalPadding = when {
+        metrics.isExtraSmallWidth -> 10.dp
+        metrics.isCompactWidth -> 16.dp
+        metrics.isTablet -> 32.dp
+        else -> 20.dp
+    }
+    // Mirrors ExpressivePlayerControlGroup's internal Row padding, so this is the clearance from
+    // the progress row bottom to the visible top edge of the five-slot buttons.
+    val controlGroupContainerPadding = when {
+        metrics.isCompactHeight -> 8.dp
+        metrics.isExtraSmallWidth -> 10.dp
+        metrics.isCompactWidth -> 12.dp
+        else -> 12.dp
+    }
+    val capsuleGapUpper = if (metrics.isTablet) 20.dp else if (metrics.isCompactHeight) 6.dp else 12.dp
+    val capsuleGapLower = if (metrics.isTablet) 12.dp else if (metrics.isCompactHeight) 4.dp else 8.dp
+    val capsuleLayerHeight = capsuleGapUpper + capsuleGapLower + controlGroupContainerPadding
+    val controlDensity = LocalDensity.current
+    // Capsule height follows Material's timeline label height, and compact clearance shrinks the
+    // capsule group proportionally without consulting the progress bar style.
+    val capsuleBaseVerticalPadding = if (metrics.isExtraSmallWidth) 2.dp else 4.dp
+    val capsuleNaturalLineHeight = with(controlDensity) {
+        MaterialTheme.typography.labelSmall.lineHeight.toDp()
+    }
+    val capsuleNaturalHeight = maxOf(14.dp, capsuleNaturalLineHeight) + capsuleBaseVerticalPadding * 2
+    val capsuleAvailableHeight = (capsuleLayerHeight - 2.dp).coerceAtLeast(1.dp)
+    val capsuleScale = (capsuleAvailableHeight / capsuleNaturalHeight).coerceIn(0f, 1f)
+    val capsuleHeight = capsuleNaturalHeight * capsuleScale
+    // Reference the vertical placement Normal progress style previously produced (13.5dp between
+    // the capsule bottom and the visible top of the five-slot buttons) and anchor the capsule only
+    // to that control-group edge, independent of the active progress bar style and geometry.
+    val capsuleBottomGapFromControlsTop = 13.5.dp
+    var sectionTopPx by remember { mutableFloatStateOf(0f) }
+    var controlGroupTopPx by remember { mutableFloatStateOf(0f) }
+    val controlGroupTopInSectionPx = (controlGroupTopPx - sectionTopPx).coerceAtLeast(0f)
+    val capsuleLayerTopOffset = with(controlDensity) {
+        val visibleControlsTopPx = controlGroupTopInSectionPx + controlGroupContainerPadding.toPx()
+        (visibleControlsTopPx - capsuleBottomGapFromControlsTop.toPx() - capsuleHeight.toPx()).toDp()
+    }
+    val capsuleFloatOffsetPx = with(controlDensity) { 6.dp.roundToPx() }
     val scrubTimeMs = (totalTimeMs * scrubProgress).toLong()
     val currentSeconds = currentTimeMs / 1000
     val totalSeconds = totalTimeMs / 1000
@@ -2948,6 +3059,12 @@ private fun MaterialPlayerPlaybackControls(
                     translationY = swipeProgress * 50f
                 }
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onGloballyPositioned { sectionTopPx = it.positionInRoot().y }
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
             if (totalTimeMs > 0) {
                 if (metrics.isTablet && showSecondaryLyricsChrome) {
                     Spacer(modifier = Modifier.height(24.dp))
@@ -3127,76 +3244,166 @@ private fun MaterialPlayerPlaybackControls(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(if (metrics.isTablet) 20.dp else if (metrics.isCompactHeight) 6.dp else 12.dp))
-                Spacer(modifier = Modifier.height(if (metrics.isTablet) 12.dp else if (metrics.isCompactHeight) 4.dp else 8.dp))
-            }
+                        Spacer(modifier = Modifier.height(capsuleGapUpper))
+                        Spacer(modifier = Modifier.height(capsuleGapLower))
+                    }
 
-            Box(
-                modifier = Modifier.graphicsLayer {
-                    applyMaterialStagger(
-                        fraction = localEntranceProvider(),
-                        startOffset = 0.32f,
-                        span = 0.54f,
-                        travelPx = 34.dp.toPx(),
-                        minScale = 0.93f
-                    )
+                    Box(
+                        modifier = Modifier
+                            .onGloballyPositioned { controlGroupTopPx = it.positionInRoot().y }
+                            .graphicsLayer {
+                            applyMaterialStagger(
+                                fraction = localEntranceProvider(),
+                                startOffset = 0.32f,
+                                span = 0.54f,
+                                travelPx = 34.dp.toPx(),
+                                minScale = 0.93f
+                            )
+                        }
+                    ) {
+                        ExpressivePlayerControlGroup(
+                            isPlaying = isPlaying && !showLoaderInPlayPauseButton,
+                            showSeekButtons = showSeekButtons,
+                            expandPlayInLyrics = playerKaraokeSlider &&
+                                lyricsActive && showSecondaryLyricsChrome,
+                            sliderBlend = karaokeBlend,
+                            onVocalEndpointClick = {
+                                HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                                handleEndpointClick(KaraokeMixCurve.PURE_VOCAL_BLEND)
+                            },
+                            onAccompanimentEndpointClick = {
+                                HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                                handleEndpointClick(KaraokeMixCurve.PURE_ACCOMP_BLEND)
+                            },
+                            onBlendDragStart = handleBlendDragStart,
+                            onBlendPreview = handleBlendPreview,
+                            onBlendDragEnd = handleBlendDragEnd,
+                            onBlendDragCancel = handleBlendDragCancel,
+                            onBlendSnapHaptic = {
+                                HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                            },
+                            onPrevious = {
+                                HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
+                                actions.triggerPreviousTrack()
+                            },
+                            onPlayPause = {
+                                HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                                onPlayPause()
+                            },
+                            onNext = {
+                                HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                                actions.triggerNextTrack()
+                            },
+                            onSeekBack = {
+                                if (canSeek) {
+                                    HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                                    onSeek(
+                                        SeekIntervalPolicy.computeSeekBackFraction(
+                                            currentFraction = progress(),
+                                            totalDurationMs = totalTimeMs,
+                                            intervalSeconds = playerSeekIntervalSeconds
+                                        )
+                                    )
+                                }
+                            },
+                            onSeekForward = {
+                                if (canSeek) {
+                                    HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                                    onSeek(
+                                        SeekIntervalPolicy.computeSeekForwardFraction(
+                                            currentFraction = progress(),
+                                            totalDurationMs = totalTimeMs,
+                                            intervalSeconds = playerSeekIntervalSeconds
+                                        )
+                                    )
+                                }
+                            },
+                            isExtraSmallWidth = metrics.isExtraSmallWidth,
+                            isCompactWidth = metrics.isCompactWidth,
+                            isCompactHeight = metrics.isCompactHeight,
+                            isLoading = showLoaderInPlayPauseButton,
+                            showContainer = false,
+                            sizeScale = 1.15f,
+                            seekIntervalSeconds = playerSeekIntervalSeconds,
+                            seekButtonsVisibilityDurationMs = lyricsViewSwitchDurationMs,
+                            seekButtonsHideDurationMs = lyricsCoverExitDurationMs,
+                            modifier = Modifier.padding(horizontal = controlGroupHorizontalPadding)
+                        )
+                    }
                 }
-            ) {
-                ExpressivePlayerControlGroup(
-                    isPlaying = isPlaying && !showLoaderInPlayPauseButton,
-                    showSeekButtons = playerShowSeekButtons && canSeek,
-                    onPrevious = {
-                        HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
-                        actions.triggerPreviousTrack()
-                    },
-                    onPlayPause = {
-                        HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
-                        onPlayPause()
-                    },
-                    onNext = {
-                        HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
-                        actions.triggerNextTrack()
-                    },
-                    onSeekBack = {
-                        if (canSeek) {
-                            HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
-                            onSeek(
-                                SeekIntervalPolicy.computeSeekBackFraction(
-                                    currentFraction = progress(),
-                                    totalDurationMs = totalTimeMs,
-                                    intervalSeconds = playerSeekIntervalSeconds
-                                )
-                            )
-                        }
-                    },
-                    onSeekForward = {
-                        if (canSeek) {
-                            HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
-                            onSeek(
-                                SeekIntervalPolicy.computeSeekForwardFraction(
-                                    currentFraction = progress(),
-                                    totalDurationMs = totalTimeMs,
-                                    intervalSeconds = playerSeekIntervalSeconds
-                                )
-                            )
-                        }
-                    },
-                    isExtraSmallWidth = metrics.isExtraSmallWidth,
-                    isCompactWidth = metrics.isCompactWidth,
-                    isCompactHeight = metrics.isCompactHeight,
-                    isLoading = showLoaderInPlayPauseButton,
-                    showContainer = false,
-                    sizeScale = 1.15f,
-                    seekIntervalSeconds = playerSeekIntervalSeconds,
-                    modifier = Modifier.padding(
-                        horizontal = when {
-                            metrics.isExtraSmallWidth -> 10.dp
-                            metrics.isCompactWidth -> 16.dp
-                            metrics.isTablet -> 32.dp
-                            else -> 20.dp
-                        }
-                    )
-                )
+
+                if (totalTimeMs > 0) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSeekCapsules,
+                        enter = fadeIn(
+                            tween(durationMillis = quickSeekCapsuleMotionDurationMs, easing = EaseInOut)
+                        ) + slideInVertically(
+                            animationSpec = tween(
+                                durationMillis = quickSeekCapsuleMotionDurationMs,
+                                easing = EaseOut
+                            ),
+                            initialOffsetY = { capsuleFloatOffsetPx }
+                        ),
+                        exit = fadeOut(
+                            tween(durationMillis = quickSeekCapsuleMotionDurationMs, easing = EaseInOut)
+                        ) + slideOutVertically(
+                            animationSpec = tween(
+                                durationMillis = quickSeekCapsuleMotionDurationMs,
+                                easing = EaseOut
+                            ),
+                            targetOffsetY = { capsuleFloatOffsetPx }
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .offset(y = capsuleLayerTopOffset),
+                        label = "materialQuickSeekCapsules"
+                    ) {
+                        MaterialQuickSeekCapsuleLayer(
+                            intervalSeconds = SeekIntervalPolicy.sanitizeIntervalSeconds(playerSeekIntervalSeconds),
+                            isExtraSmallWidth = metrics.isExtraSmallWidth,
+                            capsuleScale = capsuleScale,
+                            onSeekBack = {
+                                if (canSeek) {
+                                    HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
+                                    onSeek(
+                                        SeekIntervalPolicy.computeSeekBackFraction(
+                                            currentFraction = progress(),
+                                            totalDurationMs = totalTimeMs,
+                                            intervalSeconds = playerSeekIntervalSeconds
+                                        )
+                                    )
+                                }
+                            },
+                            onSeekForward = {
+                                if (canSeek) {
+                                    HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
+                                    onSeek(
+                                        SeekIntervalPolicy.computeSeekForwardFraction(
+                                            currentFraction = progress(),
+                                            totalDurationMs = totalTimeMs,
+                                            intervalSeconds = playerSeekIntervalSeconds
+                                        )
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                // Why: the capsule layer is a sibling of the control group inside the
+                                // playback controls, so it needs the same stagger entrance driver as
+                                // the buttons to fade/slide/scale in when the player expands fullscreen.
+                                .graphicsLayer {
+                                    applyMaterialStagger(
+                                        fraction = localEntranceProvider(),
+                                        startOffset = 0.32f,
+                                        span = 0.54f,
+                                        travelPx = 34.dp.toPx(),
+                                        minScale = 0.93f
+                                    )
+                                }
+                                .height(capsuleHeight)
+                        )
+                    }
+                }
             }
 
             Spacer(
@@ -3212,6 +3419,115 @@ private fun MaterialPlayerPlaybackControls(
                         else -> 28.dp
                     }
                 )
+            )
+        }
+    }
+}
+
+/**
+ * Hosts the two quick-seek capsules as a horizontally centered pair anchored at a fixed distance
+ * above the visible top edge of the five-slot control group, mirroring how ExpressivePlayerScreen
+ * groups its quick-seek pills. Default height and text style follow Material's timeline labels;
+ * when the compact clearance is smaller or the font scale is larger, height, padding, icon, and
+ * text shrink proportionally through [capsuleScale].
+ */
+@Composable
+private fun MaterialQuickSeekCapsuleLayer(
+    intervalSeconds: Int,
+    isExtraSmallWidth: Boolean,
+    capsuleScale: Float,
+    onSeekBack: () -> Unit,
+    onSeekForward: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        MaterialQuickSeekCapsule(
+            forward = false,
+            intervalSeconds = intervalSeconds,
+            isExtraSmallWidth = isExtraSmallWidth,
+            scale = capsuleScale,
+            onClick = onSeekBack
+        )
+        MaterialQuickSeekCapsule(
+            forward = true,
+            intervalSeconds = intervalSeconds,
+            isExtraSmallWidth = isExtraSmallWidth,
+            scale = capsuleScale,
+            onClick = onSeekForward
+        )
+    }
+}
+
+/**
+ * Expressive-style quick seek pill for Material lyrics view. Uses the Expressive pill shape and
+ * icon/text arrangement, but matches the Material timeline labels for text style, padding-derived
+ * height, and colors (primaryContainer at 60% alpha with onPrimaryContainer content).
+ */
+@Composable
+private fun MaterialQuickSeekCapsule(
+    forward: Boolean,
+    intervalSeconds: Int,
+    isExtraSmallWidth: Boolean,
+    scale: Float,
+    onClick: () -> Unit
+) {
+    val labelStyle = MaterialTheme.typography.labelSmall
+    val containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+    val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+    val baseFontSize = if (isExtraSmallWidth) 10.sp else 12.sp
+    val scaledTextStyle = labelStyle.copy(
+        fontWeight = FontWeight.Medium,
+        fontSize = (baseFontSize.value * scale).sp,
+        lineHeight = (labelStyle.lineHeight.value * scale).sp
+    )
+    val symbolName = if (forward) {
+        SeekIntervalPolicy.forwardSymbolName(intervalSeconds)
+    } else {
+        SeekIntervalPolicy.replaySymbolName(intervalSeconds)
+    }
+    val contentDescription = stringResource(
+        if (forward) R.string.expressivecomponents_seek_forward
+        else R.string.expressivecomponents_seek_back
+    )
+    val iconSize = 14.dp * scale
+    val horizontalPadding = (if (isExtraSmallWidth) 6.dp else 8.dp) * scale
+    val verticalPadding = (if (isExtraSmallWidth) 2.dp else 4.dp) * scale
+    val itemSpacing = 3.dp * scale
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(itemSpacing)
+    ) {
+        if (!forward) {
+            Icon(
+                imageVector = MaterialSymbolIcon(symbolName, defaultWeight = 500),
+                contentDescription = contentDescription,
+                tint = contentColor,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+        Text(
+            text = if (forward) "+${intervalSeconds}s" else "-${intervalSeconds}s",
+            style = scaledTextStyle,
+            color = contentColor,
+            maxLines = 1,
+            softWrap = false
+        )
+        if (forward) {
+            Icon(
+                imageVector = MaterialSymbolIcon(symbolName, defaultWeight = 500),
+                contentDescription = contentDescription,
+                tint = contentColor,
+                modifier = Modifier.size(iconSize)
             )
         }
     }

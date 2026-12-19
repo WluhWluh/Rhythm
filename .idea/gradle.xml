@@ -4,6 +4,19 @@
   <component name="GradleSettings">
     <option name="linkedExternalProjectsSettings">
       <GradleProjectSettings>
+        <compositeConfiguration>
+          <compositeBuild compositeDefinitionSource="SCRIPT">
+            <builds>
+              <build path="$PROJECT_DIR$/third_party/media3-causal-separation" name="media3-causal-separation">
+                <projects>
+                  <project path="$PROJECT_DIR$/third_party/media3-causal-separation" />
+                  <project path="$PROJECT_DIR$/third_party/media3-causal-separation/separation-core" />
+                  <project path="$PROJECT_DIR$/third_party/media3-causal-separation/separation-media3" />
+                </projects>
+              </build>
+            </builds>
+          </compositeBuild>
+        </compositeConfiguration>
         <option name="testRunner" value="CHOOSE_PER_TEST" />
         <option name="externalProjectPath" value="$PROJECT_DIR$" />
         <option name="gradleJvm" value="#GRADLE_LOCAL_JAVA_HOME" />
@@ -13,6 +26,9 @@
             <option value="$PROJECT_DIR$/app" />
             <option value="$PROJECT_DIR$/macrobenchmark" />
             <option value="$PROJECT_DIR$/native-audio" />
+            <option value="$PROJECT_DIR$/third_party/media3-causal-separation" />
+            <option value="$PROJECT_DIR$/third_party/media3-causal-separation/separation-core" />
+            <option value="$PROJECT_DIR$/third_party/media3-causal-separation/separation-media3" />
           </set>
         </option>
       </GradleProjectSettings>

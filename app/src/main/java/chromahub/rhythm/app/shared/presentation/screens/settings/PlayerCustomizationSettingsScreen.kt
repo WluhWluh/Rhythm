@@ -185,6 +185,7 @@ fun PlayerCustomizationSettingsScreen(onBackClick: () -> Unit) {
     val isExpressiveActive = playerThemeId != "MATERIAL"
     val playerShowSeekButtons by appSettings.playerShowSeekButtons.collectAsState()
     val playerSeekIntervalSeconds by appSettings.playerSeekIntervalSeconds.collectAsState()
+    val playerKaraokeSlider by appSettings.playerKaraokeSlider.collectAsState()
     val playerTextAlignment by appSettings.playerTextAlignment.collectAsState()
     val playerArtworkCornerRadius by appSettings.playerArtworkCornerRadius.collectAsState()
     val playerShowAudioQualityBadges by appSettings.playerShowAudioQualityBadges.collectAsState()
@@ -566,6 +567,18 @@ fun PlayerCustomizationSettingsScreen(onBackClick: () -> Unit) {
                                     )
                                 }
                             }
+                        ),
+                        toMaterial3SettingsItem(
+                            context = context,
+                            hapticFeedback = haptics,
+                            item = SettingItem(
+                                icon = MaterialSymbolIcon("mic_external_on", filled = true),
+                                title = context.getString(R.string.settings_karaoke_slider),
+                                description = context.getString(R.string.settings_karaoke_slider_desc),
+                                toggleState = playerKaraokeSlider,
+                                onToggleChange = { appSettings.setPlayerKaraokeSlider(it) },
+                                enabled = true
+                            )
                         ),
                         toMaterial3SettingsItem(
                             context = context,

@@ -17,17 +17,22 @@ import androidx.compose.material3.SelectableChipColors
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
+import chromahub.rhythm.app.shared.presentation.components.icons.rememberSymbolsFontFamily
 import chromahub.rhythm.app.shared.presentation.screens.player.SeekIntervalPolicy
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseInOut
+import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -46,9 +51,13 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -57,6 +66,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -67,6 +77,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -103,21 +114,39 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.pow
 import chromahub.rhythm.app.R
 import androidx.compose.ui.res.stringResource
 
@@ -129,6 +158,43 @@ import androidx.compose.ui.res.stringResource
  * Expressive shape tokens for Material 3 Expressive design
  * Uses organic, rounded shapes inspired by M3 Expressive guidelines
  */
+internal const val SliderNeutralSnapHalfWidth = 0.10f
+
+private const val SliderNeutralSnapStart = 0.5f - SliderNeutralSnapHalfWidth
+private const val SliderNeutralSnapEnd = 0.5f + SliderNeutralSnapHalfWidth
+
+// First overshoot peak of the play button's expansion spring (damping 0.35, stiffness Medium):
+// PI / (sqrt(1500) * sqrt(1 - 0.35^2)) * 1000 ≈ 86.6ms. Fill transitions, endpoint icon fades and
+// the Material ±seek capsule timeline all stop here so they finish together with the width bounce
+// peak.
+internal const val PlayExpansionOvershootPeakMs = 87
+
+// Map a virtual track coordinate (0..1 across the pill width) to a blend. The central snap zone
+// consumes travel without consuming blend values, so the full 0..1 blend range still spans the
+// remaining (1 - 2 * halfWidth) of the track instead of making values near center unreachable.
+internal fun sliderBlendFromTrackFraction(fraction: Float): Float {
+    val raw = fraction.coerceIn(0f, 1f)
+    return when {
+        raw < SliderNeutralSnapStart -> (raw / SliderNeutralSnapStart) * 0.5f
+        raw > SliderNeutralSnapEnd ->
+            0.5f + ((raw - SliderNeutralSnapEnd) / (1f - SliderNeutralSnapEnd)) * 0.5f
+        else -> 0.5f
+    }
+}
+
+internal fun sliderTrackFractionFromBlend(blend: Float): Float {
+    val value = blend.coerceIn(0f, 1f)
+    return when {
+        value < 0.5f -> (value / 0.5f) * SliderNeutralSnapStart
+        value > 0.5f ->
+            SliderNeutralSnapEnd + ((value - 0.5f) / 0.5f) * (1f - SliderNeutralSnapEnd)
+        else -> 0.5f
+    }
+}
+
+internal fun sliderIsInNeutralSnapZone(fraction: Float): Boolean =
+    fraction.coerceIn(0f, 1f) in SliderNeutralSnapStart..SliderNeutralSnapEnd
+
 object ExpressiveShapes {
     // Fully rounded pill shapes for buttons and FABs
     val Full = CircleShape
@@ -1331,7 +1397,18 @@ fun ExpressivePlayerControlGroup(
     useGlassEffect: Boolean = false,
     showContainer: Boolean = true,
     sizeScale: Float = 1f,
-    seekIntervalSeconds: Int = SeekIntervalPolicy.DEFAULT_INTERVAL_SECONDS
+    seekIntervalSeconds: Int = SeekIntervalPolicy.DEFAULT_INTERVAL_SECONDS,
+    seekButtonsVisibilityDurationMs: Int = 250,
+    seekButtonsHideDurationMs: Int = seekButtonsVisibilityDurationMs,
+    expandPlayInLyrics: Boolean = false,
+    sliderBlend: Float = 0.5f,
+    onVocalEndpointClick: (() -> Unit)? = null,
+    onAccompanimentEndpointClick: (() -> Unit)? = null,
+    onBlendDragStart: () -> Unit = {},
+    onBlendPreview: (Float) -> Unit = {},
+    onBlendDragEnd: (Float) -> Unit = {},
+    onBlendDragCancel: () -> Unit = {},
+    onBlendSnapHaptic: () -> Unit = {}
 ) {
     // Animation state management
     var lastClicked by remember { mutableStateOf<PlaybackButtonType?>(null) }
@@ -1401,6 +1478,174 @@ fun ExpressivePlayerControlGroup(
         isCompactWidth -> 8.dp
         else -> 8.dp
     }
+    val halfButtonSpacing = buttonSpacing / 2f
+
+    // Keep all five slots composed and collapse the ±seek slots through one visibility factor.
+    // Why not conditionally compose them: Modifier.weight requires a positive value, so 0.001f is
+    // the smallest effectively-zero width and lets width, spacing, and alpha animate together
+    // without a layout jump when the buttons are toggled.
+    val seekVisibilityTransition = updateTransition(
+        targetState = showSeekButtons,
+        label = "seekButtonsVisibility"
+    )
+    val seekVisibility by seekVisibilityTransition.animateFloat(
+        transitionSpec = {
+            if (targetState) {
+                // Reuse the press spring so appearing ±seek buttons briefly overshoot wider than
+                // their settled width, squeezing their neighbors, then spring back without a hold.
+                spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            } else {
+                // Hide uses a linear master clock: every hide share/easing is derived from
+                // hideProgress = 1 - seekVisibility below, so there is only one timeline to tune.
+                tween(
+                    durationMillis = seekButtonsHideDurationMs.coerceAtLeast(1),
+                    easing = LinearEasing
+                )
+            }
+        },
+        label = "seekButtonsVisibilityFactor"
+    ) { visible -> if (visible) 1f else 0f }
+
+    // Hide ±seek choreography, designed with actual slot width shares (weight / total weight)
+    // instead of raw weights. Baseline weights are prev=1, next=1, play=1.2, each seek=1:
+    //   cover:  prev/next 1/5.2, play 1.2/5.2, each seek 1/5.2
+    //   lyrics: prev/next 1/3.2, play 1.2/3.2, each seek 0
+    // Prev/next weights never change here, so their share is 1 / totalWeight. Driving totalWeight
+    // down with one monotonic ease-out curve (1.6 exponent) makes prev/next expand smoothly in a
+    // single stage, with a soft deceleration tail and no rebound. Play uses one expansion +
+    // one retraction: share rises from 1.2/5.2 to hidePeakPlayShare over hidePeakTimeFraction
+    // with FastOutSlowInEasing (zero velocity at the peak), then settles from the peak to 1.2/3.2
+    // over the remaining 60% with EaseInOut for a slower, softer return. Each ±seek share is the
+    // residual (1 - play - 2*prev) / 2, so the seek buttons fill the gap at any speed they need,
+    // stay alive through the play peak (not forced to zero early), and hit zero exactly when
+    // hideProgress reaches 1. Tuning knobs: hidePeakTimeFraction, hidePeakPlayShare, the 1.6
+    // exponent, and the two play easings.
+    val hideProgress = if (showSeekButtons) 0f else (1f - seekVisibility).coerceIn(0f, 1f)
+    val hidePeakTimeFraction = 0.4f
+    val hidePeakPlayShare = 0.45f
+    val hideStartTotalWeight = 5.2f
+    val hideEndTotalWeight = 3.2f
+    val hideStartPlayShare = 1.2f / hideStartTotalWeight
+    val hideEndPlayShare = 1.2f / hideEndTotalWeight
+    val hideTotalWeightEase = 1f - (1f - hideProgress).pow(1.6f)
+    val hideTotalWeight =
+        hideEndTotalWeight + (hideStartTotalWeight - hideEndTotalWeight) * (1f - hideTotalWeightEase)
+    val hidePrevShare = 1f / hideTotalWeight
+    val hidePlayShare = if (hideProgress < hidePeakTimeFraction) {
+        val riseFraction = FastOutSlowInEasing.transform(hideProgress / hidePeakTimeFraction)
+        hideStartPlayShare + (hidePeakPlayShare - hideStartPlayShare) * riseFraction
+    } else {
+        val settleFraction =
+            (hideProgress - hidePeakTimeFraction) / (1f - hidePeakTimeFraction)
+        hidePeakPlayShare + (hideEndPlayShare - hidePeakPlayShare) * EaseInOut.transform(settleFraction)
+    }
+    val hideSeekShare = ((1f - hidePlayShare - 2f * hidePrevShare) * 0.5f).coerceAtLeast(0f)
+    // Convert the desired shares back into the multipliers consumed by the Row weights:
+    // playModifier * playWeight(1.2) = playShare / prevShare, and similarly for each seek slot.
+    val hidePlayWeightMultiplier = (hidePlayShare / hidePrevShare) / 1.2f
+    val hideSeekLayoutFactor = hideSeekShare / hidePrevShare
+    // Seek alpha fades independently from the residual width and completes by the time the play
+    // button reaches its widest elastic peak (hideProgress == hidePeakTimeFraction), so the ±seek
+    // buttons are fully transparent exactly when play expansion peaks.
+    val hideSeekAlphaProgress = (hideProgress / hidePeakTimeFraction).coerceIn(0f, 1f)
+    val hideSeekAlpha = 1f - EaseInOut.transform(hideSeekAlphaProgress)
+
+    // Appear keeps the amplified spring overshoot; hide uses the share-derived factors above.
+    val showSeekLayoutFactor = if (seekVisibility > 1f) {
+        1f + (seekVisibility - 1f) * 2f
+    } else {
+        seekVisibility.coerceAtLeast(0f)
+    }
+    // Clamp alpha to 1 so the appearing buttons are fully opaque by the time the spring reaches
+    // its widest overshoot instead of waiting for the bounce to settle.
+    val seekAlpha = if (showSeekButtons) {
+        showSeekLayoutFactor.coerceAtMost(1f)
+    } else {
+        hideSeekAlpha
+    }
+
+    // Material lyrics view gives the play button extra width for the upcoming separation slider
+    // only while secondary chrome is visible. Keeping this as a separate factor lets chrome
+    // auto-hide shrink play back to the initial three-button width without restoring the
+    // five-slot ±seek layout (showSeekButtons stays false, capsules remain). Target 1.7 makes the
+    // play slot 2.04 / 4.04 (~50.5%) and keeps prev/next at 1 / 4.04 (~24.8%, still wider than
+    // 19.2% in the five-slot state).
+    // Speed curve: once already in the three-button layout, expand and retract use a slightly
+    // lower damping ratio (0.35 vs MediumBouncy 0.5) so the play slot visibly overshoots and
+    // rebounds in both directions. Overshoot outside the settled endpoints [1, 1.7] is amplified
+    // separately: gain 2.8 on expansion and 1.7 on retraction equalize the visual width change
+    // (~±5.5-7 percentage points of the row, with prev/next squeezing ~11%) against the ±seek
+    // reveal's overshoot. Endpoints themselves stay exact. While ±seek itself is hiding from the
+    // five-slot state, fall back to the monotonic EaseInOut tween over the hide window; combining a
+    // bouncy factor there would make total weight rebound and squeeze prev/next twice.
+    val expandedPlayExpansionTarget = 1.7f
+    val isThreeButtonLayout = !showSeekButtons && hideProgress >= 1f
+    // Only apply the fill-gap slider hide formula while a ±seek hide is actually in flight.
+    // With ±seek disabled there is no hide transition (hideProgress is already 1), so injecting
+    // residual seek weight for target total weight would steal width from the play button for one
+    // frame and make it visibly snap narrower before expanding.
+    val useSliderHideChoreography =
+        expandPlayInLyrics && !showSeekButtons && hideProgress < 1f
+    val useBouncyPlayExpansion = isThreeButtonLayout || useSliderHideChoreography
+    val playExpansionSpec: AnimationSpec<Float> = if (useBouncyPlayExpansion) {
+        spring(
+            dampingRatio = 0.35f,
+            stiffness = Spring.StiffnessMedium
+        )
+    } else if (showSeekButtons && !expandPlayInLyrics) {
+        // Returning from the widened lyrics slider to the cover five-slot row: finish the play
+        // retraction around the ±seek appearance spring's first overshoot peak (~40% of the
+        // switch window). If the play slot stays expanded through that peak, its inflated weight
+        // dominates the row denominator and dilutes the ±seek overshoot almost to nothing.
+        tween(
+            durationMillis = (seekButtonsHideDurationMs * 0.4f).toInt().coerceAtLeast(1),
+            easing = EaseOut
+        )
+    } else {
+        tween(
+            durationMillis = seekButtonsHideDurationMs.coerceAtLeast(1),
+            easing = EaseInOut
+        )
+    }
+    val rawPlayExpansionFactor by animateFloatAsState(
+        targetValue = if (expandPlayInLyrics) expandedPlayExpansionTarget else 1f,
+        animationSpec = playExpansionSpec,
+        label = "lyricsPlayExpansionFactor"
+    )
+    val playExpansionFactor = if (useBouncyPlayExpansion) {
+        when {
+            rawPlayExpansionFactor > expandedPlayExpansionTarget ->
+                expandedPlayExpansionTarget +
+                    (rawPlayExpansionFactor - expandedPlayExpansionTarget) * 2.8f
+            rawPlayExpansionFactor < 1f ->
+                1f + (rawPlayExpansionFactor - 1f) * 1.7f
+            else -> rawPlayExpansionFactor
+        }
+    } else {
+        rawPlayExpansionFactor
+    }
+    // Cover -> lyrics with ±seek enabled: the expand-into-lyrics spring now drives the play
+    // button's own overshoot instead of the old hide-only play pulse (which settles below the
+    // widened lyrics share and therefore looks weaker once the slider expansion exists). Keep the
+    // total weight on a smooth monotonic 5.2 -> 4.04 curve so prev/next expand in one stage, and
+    // let each ±seek slot take the residual weight so it still shrinks to exactly zero.
+    val sliderHideWeightProgress = hideProgress * hideProgress * (3f - 2f * hideProgress)
+    val sliderHideTotalWeight = 4.04f + (5.2f - 4.04f) * (1f - sliderHideWeightProgress)
+    val sliderHideSeekWeightFactor =
+        ((sliderHideTotalWeight - 2f - 1.2f * playExpansionFactor) * 0.5f).coerceAtLeast(0f)
+    val seekLayoutFactor = when {
+        showSeekButtons -> showSeekLayoutFactor
+        useSliderHideChoreography -> sliderHideSeekWeightFactor
+        else -> hideSeekLayoutFactor
+    }
+    val playWeightMultiplier = if (showSeekButtons || useSliderHideChoreography) {
+        1f
+    } else {
+        hidePlayWeightMultiplier
+    }
     
     // Weight calculation function
     fun weightFor(button: PlaybackButtonType): Float = when (lastClicked) {
@@ -1431,7 +1676,7 @@ fun ExpressivePlayerControlGroup(
         label = "prevWeight"
     )
     val seekBackWeight by animateFloatAsState(
-        targetValue = if (showSeekButtons) weightFor(PlaybackButtonType.SEEK_BACK) else 0f,
+        targetValue = weightFor(PlaybackButtonType.SEEK_BACK),
         animationSpec = pressAnimationSpec,
         label = "seekBackWeight"
     )
@@ -1441,7 +1686,7 @@ fun ExpressivePlayerControlGroup(
         label = "playWeight"
     )
     val seekForwardWeight by animateFloatAsState(
-        targetValue = if (showSeekButtons) weightFor(PlaybackButtonType.SEEK_FORWARD) else 0f,
+        targetValue = weightFor(PlaybackButtonType.SEEK_FORWARD),
         animationSpec = pressAnimationSpec,
         label = "seekForwardWeight"
     )
@@ -1450,7 +1695,43 @@ fun ExpressivePlayerControlGroup(
         animationSpec = pressAnimationSpec,
         label = "nextWeight"
     )
-    
+    // Freeze slider hit-zone geometry against the resting three-button layout so a click's own
+    // elastic weight animation cannot stretch the middle play/pause zone horizontally.
+    val isPlayButtonLayoutResting = lastClicked == null &&
+        abs(playWeight - weightFor(PlaybackButtonType.PLAY_PAUSE)) < 0.002f &&
+        abs(prevWeight - 1f) < 0.002f &&
+        abs(nextWeight - 1f) < 0.002f &&
+        abs(
+            rawPlayExpansionFactor -
+                (if (expandPlayInLyrics) expandedPlayExpansionTarget else 1f)
+        ) < 0.002f
+    // Keep the play button's callback instances stable while the row weights animate on
+    // prev/next clicks; otherwise the whole play button recomposes (and remeasures its label)
+    // every spring frame.
+    val onPlayPauseClick = remember(onPlayPause) {
+        {
+            lastClicked = PlaybackButtonType.PLAY_PAUSE
+            onPlayPause()
+        }
+    }
+    val wrappedVocalEndpointClick = remember(onVocalEndpointClick) {
+        onVocalEndpointClick?.let { callback ->
+            {
+                lastClicked = PlaybackButtonType.PLAY_PAUSE
+                callback()
+            }
+        }
+    }
+    val wrappedAccompanimentEndpointClick = remember(onAccompanimentEndpointClick) {
+        onAccompanimentEndpointClick?.let { callback ->
+            {
+                lastClicked = PlaybackButtonType.PLAY_PAUSE
+                callback()
+            }
+        }
+    }
+    val playButtonModifier = remember { Modifier.fillMaxSize() }
+
     // Corner radius animation for play/pause
     val playCorner by animateDpAsState(
         targetValue = if (!playPauseVisualState) 60.dp else 26.dp, // playPauseCornerPlaying : playPauseCornerPaused
@@ -1482,12 +1763,14 @@ fun ExpressivePlayerControlGroup(
         border = if (showContainer && useGlassEffect) BorderStroke(1.dp, (if (isDark) Color.White else Color.Black).copy(alpha = 0.12f)) else null,
         tonalElevation = if (showContainer && !useGlassEffect) 2.dp else 0.dp
     ) {
+        // Why per-slot half-gap padding instead of Arrangement.spacedBy: hidden ±seek slots stay
+        // composed at zero width, and spacedBy would still reserve their gaps. Half-gap padding on
+        // each slot collapses with seekVisibility while keeping equal gaps between visible buttons.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(containerHeight)
                 .padding(horizontal = containerPadding, vertical = containerPadding),
-            horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Previous button
@@ -1495,6 +1778,7 @@ fun ExpressivePlayerControlGroup(
                 modifier = Modifier
                     .weight(prevWeight.coerceAtLeast(0.001f))
                     .fillMaxHeight()
+                    .padding(end = halfButtonSpacing)
                     .clip(RoundedCornerShape(containerHeight / 2))
                     .background(
                         if (useGlassEffect) {
@@ -1530,62 +1814,63 @@ fun ExpressivePlayerControlGroup(
                 )
             }
             
-            // Seek back button - always visible if enabled
-            if (showSeekButtons) {
-                Box(
-                    modifier = Modifier
-                        .weight(seekBackWeight.coerceAtLeast(0.001f))
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(containerHeight / 2))
-                        .background(
-                            if (useGlassEffect) {
-                                (if (isDark) Color.White else Color.Black).copy(alpha = 0.08f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            }
-                        )
-                        .then(
-                            if (useGlassEffect) {
-                                Modifier.border(
-                                    1.dp,
-                                    (if (isDark) Color.White else Color.Black).copy(alpha = 0.10f),
-                                    RoundedCornerShape(containerHeight / 2)
-                                )
-                            } else Modifier
-                        )
-                        .clickable {
-                            lastClicked = PlaybackButtonType.SEEK_BACK
-                            onSeekBack()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    SeekButtonIcon(
-                        intervalSeconds = seekIntervalSeconds,
-                        forward = false,
-                        contentDescription = stringResource(R.string.expressivecomponents_seek_back),
-                        tint = if (useGlassEffect) {
-                            (if (isDark) Color.White else Color.Black).copy(alpha = 0.72f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        iconSize = seekButtonSize * 0.5f
+            // Seek back button - stays composed so it can collapse smoothly when hidden
+            Box(
+                modifier = Modifier
+                    .weight((seekBackWeight * seekLayoutFactor).coerceAtLeast(0.001f))
+                    .fillMaxHeight()
+                    .padding(
+                        start = halfButtonSpacing * seekLayoutFactor,
+                        end = halfButtonSpacing * seekLayoutFactor
                     )
-                }
+                    .graphicsLayer { alpha = seekAlpha }
+                    .clip(RoundedCornerShape(containerHeight / 2))
+                    .background(
+                        if (useGlassEffect) {
+                            (if (isDark) Color.White else Color.Black).copy(alpha = 0.08f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        }
+                    )
+                    .then(
+                        if (useGlassEffect) {
+                            Modifier.border(
+                                1.dp,
+                                (if (isDark) Color.White else Color.Black).copy(alpha = 0.10f),
+                                RoundedCornerShape(containerHeight / 2)
+                            )
+                        } else Modifier
+                    )
+                    .clickable(enabled = showSeekButtons) {
+                        lastClicked = PlaybackButtonType.SEEK_BACK
+                        onSeekBack()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                SeekButtonIcon(
+                    intervalSeconds = seekIntervalSeconds,
+                    forward = false,
+                    contentDescription = stringResource(R.string.expressivecomponents_seek_back),
+                    tint = if (useGlassEffect) {
+                        (if (isDark) Color.White else Color.Black).copy(alpha = 0.72f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    iconSize = seekButtonSize * 0.5f
+                )
             }
             
             // Play/Pause button - center
             Box(
                 modifier = Modifier
-                    .weight(playWeight.coerceAtLeast(0.001f))
-                    .fillMaxHeight(),
+                    .weight((playWeight * playWeightMultiplier * playExpansionFactor).coerceAtLeast(0.001f))
+                    .fillMaxHeight()
+                    .padding(horizontal = halfButtonSpacing),
                 contentAlignment = Alignment.Center
             ) {
                 ExpressiveMorphingPlayPauseButton(
                     isPlaying = playPauseVisualState,
-                    onClick = {
-                        lastClicked = PlaybackButtonType.PLAY_PAUSE
-                        onPlayPause()
-                    },
+                    onClick = onPlayPauseClick,
                     isExtraSmallWidth = isExtraSmallWidth,
                     isCompactWidth = isCompactWidth,
                     isLoading = isLoading,
@@ -1594,51 +1879,65 @@ fun ExpressivePlayerControlGroup(
                     useGlassEffect = useGlassEffect,
                     isDark = isDark,
                     iconScale = sizeScale,
-                    modifier = Modifier.fillMaxSize()
+                    iconSizeTransitionDurationMs = seekButtonsVisibilityDurationMs,
+                    isSliderMode = expandPlayInLyrics,
+                    isLayoutResting = isPlayButtonLayoutResting,
+                    sliderBlend = sliderBlend,
+                    onVocalEndpointClick = wrappedVocalEndpointClick,
+                    onAccompanimentEndpointClick = wrappedAccompanimentEndpointClick,
+                    onBlendDragStart = onBlendDragStart,
+                    onBlendPreview = onBlendPreview,
+                    onBlendDragEnd = onBlendDragEnd,
+                    onBlendDragCancel = onBlendDragCancel,
+                    onBlendSnapHaptic = onBlendSnapHaptic,
+                    modifier = playButtonModifier
                 )
             }
             
-            // Seek forward button - always visible if enabled
-            if (showSeekButtons) {
-                Box(
-                    modifier = Modifier
-                        .weight(seekForwardWeight.coerceAtLeast(0.001f))
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(containerHeight / 2))
-                        .background(
-                            if (useGlassEffect) {
-                                (if (isDark) Color.White else Color.Black).copy(alpha = 0.08f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            }
-                        )
-                        .then(
-                            if (useGlassEffect) {
-                                Modifier.border(
-                                    1.dp,
-                                    (if (isDark) Color.White else Color.Black).copy(alpha = 0.10f),
-                                    RoundedCornerShape(containerHeight / 2)
-                                )
-                            } else Modifier
-                        )
-                        .clickable {
-                            lastClicked = PlaybackButtonType.SEEK_FORWARD
-                            onSeekForward()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    SeekButtonIcon(
-                        intervalSeconds = seekIntervalSeconds,
-                        forward = true,
-                        contentDescription = stringResource(R.string.expressivecomponents_seek_forward),
-                        tint = if (useGlassEffect) {
-                            (if (isDark) Color.White else Color.Black).copy(alpha = 0.72f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        iconSize = seekButtonSize * 0.5f
+            // Seek forward button - stays composed so it can collapse smoothly when hidden
+            Box(
+                modifier = Modifier
+                    .weight((seekForwardWeight * seekLayoutFactor).coerceAtLeast(0.001f))
+                    .fillMaxHeight()
+                    .padding(
+                        start = halfButtonSpacing * seekLayoutFactor,
+                        end = halfButtonSpacing * seekLayoutFactor
                     )
-                }
+                    .graphicsLayer { alpha = seekAlpha }
+                    .clip(RoundedCornerShape(containerHeight / 2))
+                    .background(
+                        if (useGlassEffect) {
+                            (if (isDark) Color.White else Color.Black).copy(alpha = 0.08f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        }
+                    )
+                    .then(
+                        if (useGlassEffect) {
+                            Modifier.border(
+                                1.dp,
+                                (if (isDark) Color.White else Color.Black).copy(alpha = 0.10f),
+                                RoundedCornerShape(containerHeight / 2)
+                            )
+                        } else Modifier
+                    )
+                    .clickable(enabled = showSeekButtons) {
+                        lastClicked = PlaybackButtonType.SEEK_FORWARD
+                        onSeekForward()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                SeekButtonIcon(
+                    intervalSeconds = seekIntervalSeconds,
+                    forward = true,
+                    contentDescription = stringResource(R.string.expressivecomponents_seek_forward),
+                    tint = if (useGlassEffect) {
+                        (if (isDark) Color.White else Color.Black).copy(alpha = 0.72f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    iconSize = seekButtonSize * 0.5f
+                )
             }
             
             // Next button
@@ -1646,6 +1945,7 @@ fun ExpressivePlayerControlGroup(
                 modifier = Modifier
                     .weight(nextWeight.coerceAtLeast(0.001f))
                     .fillMaxHeight()
+                    .padding(start = halfButtonSpacing)
                     .clip(RoundedCornerShape(containerHeight / 2))
                     .background(
                         if (useGlassEffect) {
@@ -1699,8 +1999,33 @@ private fun ExpressiveMorphingPlayPauseButton(
     cornerRadius: Dp = 26.dp,
     useGlassEffect: Boolean = false,
     isDark: Boolean = false,
-    iconScale: Float = 1f
+    iconScale: Float = 1f,
+    iconSizeTransitionDurationMs: Int = 250,
+    isSliderMode: Boolean = false,
+    isLayoutResting: Boolean = true,
+    sliderBlend: Float = 0.5f,
+    onVocalEndpointClick: (() -> Unit)? = null,
+    onAccompanimentEndpointClick: (() -> Unit)? = null,
+    onBlendDragStart: () -> Unit = {},
+    onBlendPreview: (Float) -> Unit = {},
+    onBlendDragEnd: (Float) -> Unit = {},
+    onBlendDragCancel: () -> Unit = {},
+    onBlendSnapHaptic: () -> Unit = {}
 ) {
+    val isIconOnlyMode = showSeekButtons || isLoading
+    val iconOnlySize = if (isExtraSmallWidth) 20.dp else 24.dp
+    val pillIconSize = (if (isExtraSmallWidth) 18.dp else 24.dp) * iconScale
+    // Animate between the icon-only and pill icon sizes so toggling ±seek buttons
+    // (cover/lyrics switch) never snaps the play/pause icon size.
+    val iconSize by animateDpAsState(
+        targetValue = if (isIconOnlyMode) iconOnlySize else pillIconSize,
+        animationSpec = tween(
+            durationMillis = iconSizeTransitionDurationMs,
+            easing = EaseInOut
+        ),
+        label = "playPauseIconSize"
+    )
+
     // Show PAUSE text after 2 seconds when paused
     var showPauseText by remember { mutableStateOf(false) }
     
@@ -1714,16 +2039,17 @@ private fun ExpressiveMorphingPlayPauseButton(
     }
     
     val width by animateDpAsState(
-        targetValue = when {
-            !showSeekButtons -> when {
-                isExtraSmallWidth -> if (showPauseText) 120.dp else if (isPlaying) 110.dp else 120.dp
-                isCompactWidth -> if (showPauseText) 140.dp else 130.dp
-                else -> if (showPauseText) 150.dp else 140.dp
-            }
-            else -> when {
+        targetValue = if (isIconOnlyMode) {
+            when {
                 isExtraSmallWidth -> 48.dp
                 isCompactWidth -> 54.dp
                 else -> 60.dp
+            }
+        } else {
+            when {
+                isExtraSmallWidth -> if (showPauseText) 120.dp else if (isPlaying) 110.dp else 120.dp
+                isCompactWidth -> if (showPauseText) 140.dp else 130.dp
+                else -> if (showPauseText) 150.dp else 140.dp
             }
         },
         label = "playPauseWidth"
@@ -1737,63 +2063,309 @@ private fun ExpressiveMorphingPlayPauseButton(
     
     val buttonBg = if (useGlassEffect) (if (isDark) Color.White else Color.Black) else MaterialTheme.colorScheme.primary
     val buttonTint = if (useGlassEffect) (if (isDark) Color.Black else Color.White) else MaterialTheme.colorScheme.onPrimary
-    
-    if (!showSeekButtons && !isLoading) {
-        // Pill button with text when seek buttons disabled
-        Box(
-            modifier = modifier
-                .then(if (modifier == Modifier) Modifier.width(width) else Modifier)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(percent = 50))
-                .background(buttonBg)
-                .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(horizontal = 12.dp)
-            ) {
-                Crossfade(
-                    targetState = isPlaying,
-                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-                    label = "playPauseCrossfade"
-                ) { playing ->
-                    Icon(
-                        imageVector = if (playing) RhythmIcons.Pause else RhythmIcons.Play,
-                        contentDescription = if (playing) "Pause" else "Play",
-                        tint = buttonTint,
-                        modifier = Modifier.size((if (isExtraSmallWidth) 18.dp else 24.dp) * iconScale)
-                    )
-                }
-                AnimatedVisibility(
-                    visible = !isPlaying || showPauseText,
-                    enter = fadeIn() + expandHorizontally(),
-                    exit = fadeOut() + shrinkHorizontally()
-                ) {
-                    Text(
-                        text = if (isPlaying) "PAUSE" else "PLAY",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = buttonTint,
-                        modifier = Modifier.padding(start = 8.dp)
-                    )
-                }
+    // Half-way between onSurface and primary gives the unfilled track more chroma while staying
+    // tied to the theme; slightly higher alpha offsets primary's lighter/darker luminance so the
+    // composited brightness stays close to the unplayed progress track's onSurface @ 30%.
+    val trackColor = lerp(
+        MaterialTheme.colorScheme.onSurface,
+        MaterialTheme.colorScheme.primary,
+        0.5f
+    ).copy(alpha = 0.35f)
+    val trackIconTint = if (useGlassEffect) {
+        (if (isDark) Color.White else Color.Black).copy(alpha = 0.3f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+    }
+    // Endpoint icons and the fill restore use the play expansion spring's first overshoot peak so
+    // they finish together with the width bounce peak.
+    val sliderMotionDurationMs = PlayExpansionOvershootPeakMs
+    // Mode entry and endpoint clicks animate the fill retraction with a bouncy spring so it
+    // briefly shortens past its target and settles back; filling back to neutral (0.5) stays on
+    // the plain ease-out tween with no elastic overshoot.
+    val sliderBlendAnim = remember { Animatable(0.5f) }
+    // Drag feedback bypasses the click-transition animation so fill width follows the finger
+    // directly; after release the override stays for one short tween so there is no snap back.
+    var isSliderDragging by remember { mutableStateOf(false) }
+    var dragPresentationActive by remember { mutableStateOf(false) }
+    var dragBlendOverride by remember { mutableStateOf<Float?>(null) }
+    val visualBlend = dragBlendOverride ?: sliderBlendAnim.value
+    LaunchedEffect(isSliderMode, sliderBlend, dragPresentationActive) {
+        val target = if (isSliderMode) sliderBlend.coerceIn(0f, 1f) else 0.5f
+        val isFullFillTarget = abs(target - 0.5f) < 0.0005f
+        if (abs(sliderBlendAnim.value - target) < 0.0005f) {
+            sliderBlendAnim.snapTo(target)
+        } else if (isSliderMode && !dragPresentationActive && !isFullFillTarget) {
+            sliderBlendAnim.animateTo(
+                targetValue = target,
+                animationSpec = spring(
+                    dampingRatio = 0.4f,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        } else {
+            sliderBlendAnim.animateTo(
+                targetValue = target,
+                animationSpec = tween(
+                    durationMillis = sliderMotionDurationMs,
+                    easing = EaseOut
+                )
+            )
+        }
+    }
+    LaunchedEffect(isSliderDragging, sliderBlend) {
+        val override = dragBlendOverride
+        if (!isSliderDragging && override != null) {
+            if (abs(sliderBlend - override) < 0.001f) {
+                delay(sliderMotionDurationMs.toLong())
+            }
+            if (!isSliderDragging) {
+                dragBlendOverride = null
+                dragPresentationActive = false
             }
         }
-    } else {
-        // Icon button when seek buttons enabled or loading
-        Box(
-            modifier = modifier
-                .then(if (modifier == Modifier) Modifier.size(height) else Modifier.fillMaxWidth())
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(percent = 50))
-                .background(buttonBg)
-                .clickable(onClick = onClick),
-            contentAlignment = Alignment.Center
+    }
+    
+    // Keep one outer container and one text AnimatedVisibility for both layout modes. Why: when
+    // the pill branch was conditionally composed, switching back to the icon-only branch removed
+    // the label before its exit transition could run, so PLAY/PAUSE vanished abruptly.
+    val labelText = if (isPlaying) "PAUSE" else "PLAY"
+    val baseLabelStyle = MaterialTheme.typography.labelLarge
+    val labelStyle = remember(baseLabelStyle) {
+        baseLabelStyle.copy(fontWeight = FontWeight.Bold)
+    }
+    val labelGap = 8.dp
+    val rowHorizontalPadding = 12.dp
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    // Text measurement is costly to repeat on every parent weight-animation frame; cache it.
+    val labelWidth = remember(labelText, labelStyle, density) {
+        with(density) {
+            textMeasurer.measure(
+                text = labelText,
+                style = labelStyle,
+                maxLines = 1,
+                softWrap = false
+            ).size.width.toDp()
+        }
+    }
+    val singleLineRequiredWidth = iconSize + labelGap + labelWidth + rowHorizontalPadding * 2
+    val playPauseContentDescription = stringResource(R.string.play_pause)
+
+    // Plain float holder avoids recomposing on every press/size change:
+    // [widthPx, heightPx, downX, downSliderModeFlag].
+    val hitGeometry = remember { floatArrayOf(0f, 0f, Float.NaN, 0f) }
+    val latestSliderBlend by rememberUpdatedState(sliderBlend)
+    val latestOnBlendDragStart by rememberUpdatedState(onBlendDragStart)
+    val latestOnBlendPreview by rememberUpdatedState(onBlendPreview)
+    val latestOnBlendDragEnd by rememberUpdatedState(onBlendDragEnd)
+    val latestOnBlendDragCancel by rememberUpdatedState(onBlendDragCancel)
+    val latestOnBlendSnapHaptic by rememberUpdatedState(onBlendSnapHaptic)
+    // Resting slider pill width captured only after press/expansion animations settle.
+    val restingButtonWidth = remember { floatArrayOf(0f) }
+    LaunchedEffect(isSliderMode, isLayoutResting) {
+        if (!isSliderMode) {
+            restingButtonWidth[0] = 0f
+        } else if (isLayoutResting && hitGeometry[0] > 0f) {
+            restingButtonWidth[0] = hitGeometry[0]
+        }
+    }
+    val endpointIconSizeForHitTest = 18.dp * iconScale
+
+    BoxWithConstraints(
+        modifier = modifier
+            .then(
+                when {
+                    modifier == Modifier && isIconOnlyMode -> Modifier.width(width).height(height)
+                    modifier == Modifier -> Modifier.width(width).fillMaxHeight()
+                    isIconOnlyMode -> Modifier.fillMaxWidth().fillMaxHeight()
+                    else -> Modifier.fillMaxHeight()
+                }
+            )
+            .clip(RoundedCornerShape(percent = 50))
+            .background(trackColor)
+            .drawBehind {
+                // Draw the capsule fill in one pass instead of laying out an offset/width Box;
+                // the pill width animates every frame during prev/next press springs.
+                val radius = size.height / 2f
+                val maxRetract = (size.width / 2f - radius).coerceAtLeast(0f)
+                val retract = maxRetract * (abs(visualBlend - 0.5f) * 2f).coerceIn(0f, 1f)
+                val left = if (visualBlend > 0.5f) retract else 0f
+                val right = if (visualBlend < 0.5f) size.width - retract else size.width
+                drawRoundRect(
+                    color = buttonBg,
+                    topLeft = Offset(left, 0f),
+                    size = Size((right - left).coerceAtLeast(0f), size.height),
+                    cornerRadius = CornerRadius(radius, radius)
+                )
+            }
+            .onSizeChanged { size ->
+                hitGeometry[0] = size.width.toFloat()
+                hitGeometry[1] = size.height.toFloat()
+                if (isSliderMode && isLayoutResting) {
+                    restingButtonWidth[0] = size.width.toFloat()
+                }
+            }
+            .clickable(onClick = {
+                val buttonWidthPx = hitGeometry[0]
+                val buttonHeightPx = hitGeometry[1]
+                val tapX = hitGeometry[2]
+                val downSliderMode = hitGeometry[3] == 1f
+                hitGeometry[2] = Float.NaN
+                hitGeometry[3] = 0f
+                val endpointIconPx = with(density) { endpointIconSizeForHitTest.toPx() }
+                val radiusPx = buttonHeightPx / 2f
+                // Keep the two dividers on the resting-state icon edges. During the press spring
+                // the pill widens symmetrically around its center, so re-center the resting frame
+                // inside the live pill; extra width goes to the endpoint zones and the middle
+                // play/pause zone keeps its resting width. Icons are shifted outward by 1/8 of
+                // their width, so their inner edges sit at R + icon * 3 / 8 from each pill edge.
+                val stableWidthPx = restingButtonWidth[0].takeIf { it > 0f } ?: buttonWidthPx
+                val restingLeftPx = (buttonWidthPx - stableWidthPx) / 2f
+                val leftZoneEnd = restingLeftPx + radiusPx + endpointIconPx * 3f / 8f
+                val rightZoneStart =
+                    restingLeftPx + stableWidthPx - radiusPx - endpointIconPx * 3f / 8f
+                val hasTapPosition = downSliderMode && isSliderMode &&
+                    buttonWidthPx > 0f && !tapX.isNaN()
+                when {
+                    hasTapPosition && tapX <= leftZoneEnd && onVocalEndpointClick != null ->
+                        onVocalEndpointClick.invoke()
+                    hasTapPosition && tapX >= rightZoneStart &&
+                        onAccompanimentEndpointClick != null ->
+                        onAccompanimentEndpointClick.invoke()
+                    else -> onClick()
+                }
+            })
+            .pointerInput(isSliderMode) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false,
+                        pass = PointerEventPass.Initial
+                    )
+                    // Capture slider mode at pointer DOWN. Tapping the play button while lyrics
+                    // chrome is hidden reveals the controls on down, which switches this same
+                    // button into slider mode before pointer up; without the down snapshot that
+                    // tap would be misread as an endpoint blend click. Drag gestures likewise
+                    // never start from a non-slider-mode press even if controls reveal mid-touch.
+                    hitGeometry[2] = down.position.x
+                    hitGeometry[3] = if (isSliderMode) 1f else 0f
+                    if (!isSliderMode) {
+                        return@awaitEachGesture
+                    }
+                    val dragWidthPx = restingButtonWidth[0].takeIf { it > 0f } ?: hitGeometry[0]
+                    if (dragWidthPx <= 0f) {
+                        return@awaitEachGesture
+                    }
+                    val startBlend = latestSliderBlend.coerceIn(0f, 1f)
+                    // Relative dragging works on a virtual absolute track coordinate so the snap
+                    // zone is a dead band in distance while the full blend range maps onto the
+                    // active portions outside of it (mirrors BoomingMusic's value mapping).
+                    val startTrackFraction = sliderTrackFractionFromBlend(startBlend)
+                    var dragging = false
+                    var dragBlendValue = startBlend
+                    var lastPreviewBlend = startBlend
+                    var wasInSnap = sliderIsInNeutralSnapZone(startTrackFraction)
+                    var wasAtVocalEnd = startTrackFraction <= 0f
+                    var wasAtAccompanimentEnd = startTrackFraction >= 1f
+                    var completed = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (dragging) {
+                                    change.consume()
+                                    latestOnBlendDragEnd(dragBlendValue)
+                                    completed = true
+                                }
+                                break
+                            }
+                            if (!dragging) {
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                if (abs(dx) > viewConfiguration.touchSlop ||
+                                    abs(dy) > viewConfiguration.touchSlop
+                                ) {
+                                    if (abs(dx) > abs(dy)) {
+                                        dragging = true
+                                        isSliderDragging = true
+                                        dragPresentationActive = true
+                                        dragBlendOverride = startBlend
+                                        latestOnBlendDragStart()
+                                    } else {
+                                        // Vertical scroll wins; leave the gesture unconsumed.
+                                        break
+                                    }
+                                }
+                            }
+                            if (dragging) {
+                                change.consume()
+                                val dx = change.position.x - down.position.x
+                                // Full pill width spans the whole virtual coordinate range, added
+                                // relative to the drag start rather than anchored to touch position.
+                                // The snap zone is a distance dead band, not a jump in blend space,
+                                // so blends on either side remain reachable up to the endpoints.
+                                val trackFraction =
+                                    (startTrackFraction + dx / dragWidthPx).coerceIn(0f, 1f)
+                                val inSnap = sliderIsInNeutralSnapZone(trackFraction)
+                                val atVocalEnd = trackFraction <= 0f
+                                val atAccompanimentEnd = trackFraction >= 1f
+                                if ((inSnap && !wasInSnap) ||
+                                    (atVocalEnd && !wasAtVocalEnd) ||
+                                    (atAccompanimentEnd && !wasAtAccompanimentEnd)
+                                ) {
+                                    latestOnBlendSnapHaptic()
+                                }
+                                wasInSnap = inSnap
+                                wasAtVocalEnd = atVocalEnd
+                                wasAtAccompanimentEnd = atAccompanimentEnd
+                                val snapped = sliderBlendFromTrackFraction(trackFraction)
+                                if (abs(snapped - lastPreviewBlend) > 0.0001f) {
+                                    lastPreviewBlend = snapped
+                                    dragBlendValue = snapped
+                                    dragBlendOverride = snapped
+                                    latestOnBlendPreview(snapped)
+                                }
+                            }
+                        }
+                    } finally {
+                        if (dragging) {
+                            if (!completed) {
+                                latestOnBlendDragCancel()
+                                dragBlendOverride = null
+                                dragPresentationActive = false
+                            }
+                            isSliderDragging = false
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        // Why measure the label first: in narrow weighted slots the pill can be narrower than
+        // icon + gap + text, which would wrap "PLAY"/"PAUSE" onto multiple lines. Hide the label
+        // whenever it cannot fit on a single line instead of letting it wrap.
+        val showLabel = !isIconOnlyMode &&
+            !isSliderMode &&
+            (!isPlaying || showPauseText) &&
+            maxWidth >= singleLineRequiredWidth
+        // Fill is a full-height capsule. Neutral (0.5) fills the whole pill; bias to accompaniment
+        // retracts the left end rightward and bias to vocal retracts the right end leftward. Both
+        // stop at W/2 -/+ R so the central circle (diameter = height) is always covered.
+        val buttonRadius = maxHeight / 2f
+        val maxFillRetract = (maxWidth / 2f - buttonRadius).coerceAtLeast(0.dp)
+        // Let the spring overshoot retract up to a bounded amount past the resting central
+        // circle boundary before settling back.
+        val fillRetractAmount = maxFillRetract *
+            (abs(visualBlend - 0.5f) * 2f).coerceIn(0f, 1.5f)
+        val fillLeft = if (visualBlend > 0.5f) fillRetractAmount else 0.dp
+        val fillRight = if (visualBlend < 0.5f) maxWidth - fillRetractAmount else maxWidth
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(
+                horizontal = if (isIconOnlyMode) 0.dp else rowHorizontalPadding
+            )
         ) {
-            // When loading, show ONLY the loader, hide everything else
             if (isLoading) {
                 val rotation by animateFloatAsState(
                     targetValue = 360f,
@@ -1803,10 +2375,9 @@ private fun ExpressiveMorphingPlayPauseButton(
                     ),
                     label = "rotation"
                 )
-                
                 Box(
                     modifier = Modifier
-                        .size(if (isExtraSmallWidth) 20.dp else 24.dp)
+                        .size(iconSize)
                         .graphicsLayer { rotationZ = rotation }
                 ) {
                     M3CircularLoader(
@@ -1824,10 +2395,206 @@ private fun ExpressiveMorphingPlayPauseButton(
                 ) { playing ->
                     Icon(
                         imageVector = if (playing) RhythmIcons.Pause else RhythmIcons.Play,
-                        contentDescription = stringResource(R.string.play_pause),
+                        contentDescription = if (isIconOnlyMode) {
+                            playPauseContentDescription
+                        } else if (playing) {
+                            "Pause"
+                        } else {
+                            "Play"
+                        },
                         tint = buttonTint,
-                        modifier = Modifier.size(if (isExtraSmallWidth) 20.dp else 24.dp)
+                        modifier = Modifier.size(iconSize)
                     )
+                }
+            }
+            AnimatedVisibility(
+                visible = showLabel,
+                enter = fadeIn(
+                    tween(durationMillis = iconSizeTransitionDurationMs, easing = EaseInOut)
+                ) + expandHorizontally(
+                    tween(durationMillis = iconSizeTransitionDurationMs, easing = EaseInOut)
+                ),
+                exit = fadeOut(
+                    tween(durationMillis = iconSizeTransitionDurationMs, easing = EaseInOut)
+                ) + shrinkHorizontally(
+                    tween(durationMillis = iconSizeTransitionDurationMs, easing = EaseInOut)
+                ),
+                label = "playPauseLabelVisibility"
+            ) {
+                Text(
+                    text = labelText,
+                    style = labelStyle,
+                    color = buttonTint,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(start = labelGap)
+                )
+            }
+        }
+
+        // Endpoint icons reuse the Equalizer preset pill icons (Vocal / Jazz). They are shifted an
+        // eighth of their own width outward from the semicircle centers as optical compensation,
+        // so their stationary inner edges sit at R + icon * 3 / 8 from each pill edge. Keep the
+        // slide distance in pixels measured from that shifted position so the icons still start
+        // fully outside the clipped pill edge and glide inward/outward with ease-out both ways.
+        // AnimatedVisibility stays composed so hiding can run its exit transition.
+        val endpointIconSize = 18.dp * iconScale
+        val fillIconTint = buttonTint.copy(alpha = 0.3f)
+        val endpointSlideDistancePx = with(density) {
+            (maxHeight / 2 + endpointIconSize * 3 / 8).roundToPx()
+        }
+        val endpointOffset = maxHeight / 2 - endpointIconSize / 2 - endpointIconSize / 8
+        val endpointIconTop = (maxHeight - endpointIconSize) / 2f
+        val rightEndpointIconLeft = maxWidth - endpointOffset - endpointIconSize
+        val vocalEndpointIcon = remember { MaterialSymbolIcon("record_voice_over", filled = true) }
+        val accompanimentEndpointIcon = remember { MaterialSymbolIcon("piano", filled = true) }
+
+        AnimatedVisibility(
+            visible = isSliderMode,
+            enter = fadeIn(animationSpec = tween(durationMillis = sliderMotionDurationMs, easing = EaseOut)) +
+                slideInHorizontally(
+                    animationSpec = tween(durationMillis = sliderMotionDurationMs, easing = EaseOut),
+                    initialOffsetX = { -endpointSlideDistancePx }
+                ),
+            exit = fadeOut(animationSpec = tween(durationMillis = sliderMotionDurationMs, easing = EaseOut)) +
+                slideOutHorizontally(
+                    animationSpec = tween(durationMillis = sliderMotionDurationMs, easing = EaseOut),
+                    targetOffsetX = { -endpointSlideDistancePx }
+                ),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .offset(x = endpointOffset)
+        ) {
+            SliderEndpointIcon(
+                icon = vocalEndpointIcon,
+                iconSize = endpointIconSize,
+                iconLeft = endpointOffset,
+                iconTop = endpointIconTop,
+                fillLeft = fillLeft,
+                fillRight = fillRight,
+                buttonHeight = maxHeight,
+                buttonRadius = buttonRadius,
+                fillTint = fillIconTint,
+                trackTint = trackIconTint
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isSliderMode,
+            enter = fadeIn(animationSpec = tween(durationMillis = sliderMotionDurationMs, easing = EaseOut)) +
+                slideInHorizontally(
+                    animationSpec = tween(durationMillis = sliderMotionDurationMs, easing = EaseOut),
+                    initialOffsetX = { endpointSlideDistancePx }
+                ),
+            exit = fadeOut(animationSpec = tween(durationMillis = sliderMotionDurationMs, easing = EaseOut)) +
+                slideOutHorizontally(
+                    animationSpec = tween(durationMillis = sliderMotionDurationMs, easing = EaseOut),
+                    targetOffsetX = { endpointSlideDistancePx }
+                ),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .offset(x = -endpointOffset)
+        ) {
+            SliderEndpointIcon(
+                icon = accompanimentEndpointIcon,
+                iconSize = endpointIconSize,
+                iconLeft = rightEndpointIconLeft,
+                iconTop = endpointIconTop,
+                fillLeft = fillLeft,
+                fillRight = fillRight,
+                buttonHeight = maxHeight,
+                buttonRadius = buttonRadius,
+                fillTint = fillIconTint,
+                trackTint = trackIconTint
+            )
+        }
+    }
+}
+
+/**
+ * Two-layer endpoint icon for the play/pause separation slider. The track-colored layer stays
+ * visible everywhere; the fill-colored layer is clipped to the current fill capsule so the icon
+ * splits at the capsule boundary without moving from its concentric endpoint position.
+ */
+@Composable
+internal fun SliderEndpointIcon(
+    icon: MaterialSymbolIcon,
+    iconSize: Dp,
+    iconLeft: Dp,
+    iconTop: Dp,
+    fillLeft: Dp,
+    fillRight: Dp,
+    buttonHeight: Dp,
+    buttonRadius: Dp,
+    fillTint: Color,
+    trackTint: Color,
+    modifier: Modifier = Modifier
+) {
+    // Draw the Material Symbol glyph directly onto one Canvas. Two stacked Icon layers would each
+    // wrap a BoxWithConstraints + Text layout; because the play pill resizes every frame during
+    // prev/next press springs, those four nested subcompositions/remeasures caused visible jank
+    // in the expanded slider state. A cached TextLayoutResult plus drawText keeps hitting only a
+    // single lightweight draw node.
+    val density = LocalDensity.current
+    val glyphScale = 0.875f
+    val fontFamily = rememberSymbolsFontFamily(
+        filled = icon.filled,
+        weight = icon.defaultWeight,
+        grade = 0f,
+        opticalSize = iconSize.value * glyphScale
+    )
+    val glyphSize = iconSize * glyphScale
+    val glyphStyle = remember(fontFamily, glyphSize) {
+        TextStyle(
+            fontFamily = fontFamily,
+            fontSize = glyphSize.value.sp,
+            textAlign = TextAlign.Center,
+            lineHeight = glyphSize.value.sp,
+            platformStyle = PlatformTextStyle(includeFontPadding = false)
+        )
+    }
+    val textMeasurer = rememberTextMeasurer()
+    val glyphLayout = remember(icon.name, glyphStyle, density) {
+        textMeasurer.measure(
+            text = icon.name,
+            style = glyphStyle,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip
+        )
+    }
+    val iconRight = iconLeft + iconSize
+    val iconFullyInFill = fillLeft <= iconLeft && fillRight >= iconRight
+    val iconFullyInTrack = fillRight <= iconLeft || fillLeft >= iconRight
+    Canvas(modifier = modifier.size(iconSize)) {
+        val topLeft = Offset(
+            x = (size.width - glyphLayout.size.width) / 2f,
+            y = (size.height - glyphLayout.size.height) / 2f
+        )
+        if (iconFullyInFill) {
+            // Full pill fill (e.g. neutral blend): no need for a second layer or clip path.
+            drawText(glyphLayout, color = fillTint, topLeft = topLeft)
+        } else {
+            drawText(glyphLayout, color = trackTint, topLeft = topLeft)
+            if (!iconFullyInTrack) {
+                val left = (fillLeft - iconLeft).toPx()
+                val right = (fillRight - iconLeft).toPx()
+                val top = (-iconTop).toPx()
+                val bottom = (buttonHeight - iconTop).toPx()
+                val radius = buttonRadius.toPx()
+                val fillPath = Path().apply {
+                    addRoundRect(
+                        RoundRect(
+                            left = left,
+                            top = top,
+                            right = right,
+                            bottom = bottom,
+                            cornerRadius = CornerRadius(radius, radius)
+                        )
+                    )
+                }
+                clipPath(fillPath) {
+                    drawText(glyphLayout, color = fillTint, topLeft = topLeft)
                 }
             }
         }

@@ -3437,6 +3437,11 @@
         <item quantity="other">Skip %1$d seconds with seek buttons</item>
     </plurals>
     <string name="settings_seek_interval_option">%1$ds</string>
+    <string name="settings_karaoke_slider">Karaoke Slider</string>
+    <string name="settings_karaoke_slider_desc">Use the play button as a mix slider while viewing lyrics</string>
+    <string name="karaoke_slider_startup_failed_message">Use the play button as a slider to adjust the vocal and accompaniment mix while viewing lyrics.</string>
+    <string name="karaoke_slider_action_set_up">Set up</string>
+    <string name="karaoke_slider_action_disable">Disable</string>
     <string name="settings_default_library_tab">Default Library Tab</string>
     <string name="settings_default_library_tab_desc">Choose which tab opens first in Library (%1$s)</string>
     <string name="settings_default_library_tab_auto">Auto (First visible tab)</string>

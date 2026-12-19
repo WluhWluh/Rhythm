@@ -25,6 +25,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -52,7 +54,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -66,6 +67,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -76,14 +78,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -114,7 +120,6 @@ import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.presentation.components.getIconPalette
 import chromahub.rhythm.app.shared.presentation.components.common.CollapsibleHeaderScreen
 import chromahub.rhythm.app.shared.presentation.components.common.CookieHorizontalSlider
-import chromahub.rhythm.app.shared.presentation.components.common.ExpressiveFilledTonalIconButton
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmButtonSize
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmButtonType
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmDetailActionButton
@@ -377,8 +382,16 @@ private fun KaraokeMixCard(
         sliderBlend = KaraokeMixCurve.sanitizeBlend(uiState.liveBlend)
     }
     val signedBlend = (sliderBlend * 200f) - 100f
-    val isModified = abs(sliderBlend - KaraokeMixCurve.DEFAULT_BLEND) > 0.005f
     val sliderCd = stringResource(R.string.karaoke_mix_slider_cd)
+    val resetCd = stringResource(R.string.karaoke_mix_reset_cd)
+    // Shared by the invisible center tap zone and its accessibility action so both keep the
+    // haptic and reset behaviour of the removed standalone reset button.
+    val resetMix = {
+        HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.MEDIUM)
+        sliderBlend = KaraokeMixCurve.DEFAULT_BLEND
+        onResetBlend()
+    }
+    val latestResetMix by rememberUpdatedState(resetMix)
     val mixStateDescription = mixAccessibilityStateDescription(sliderBlend)
     val statusLine = expandedStatusLineText(uiState)
 
@@ -406,43 +419,95 @@ private fun KaraokeMixCard(
                 ) {
                     // Reuse Rhythm's audio tuning CookieHorizontalSlider mapped to -100..100 so
                     // its zero-center tick, center snap, and 2% gain resolution stay intact.
-                    CookieHorizontalSlider(
-                        value = signedBlend,
-                        onValueChange = { signed ->
-                            val blend = ((signed + 100f) / 200f).coerceIn(
-                                KaraokeMixCurve.PURE_VOCAL_BLEND,
-                                KaraokeMixCurve.PURE_ACCOMP_BLEND
-                            )
-                            sliderBlend = blend
-                            onPreviewBlend(blend)
-                        },
-                        onValueChangeFinished = { onCommitBlend(sliderBlend) },
-                        valueRange = -100f..100f,
-                        step = MixSliderStep,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        thumbColor = MaterialTheme.colorScheme.onPrimary,
-                        showCenterMarker = true,
-                        centerAnchored = true,
+                    // A square overlay matching the slider height is centered over the track; taps
+                    // inside it reset the mix, while its passive gesture observer leaves drags to
+                    // the slider underneath.
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(MixSliderHeight)
-                            .semantics {
-                                contentDescription = sliderCd
-                                stateDescription = mixStateDescription
-                                progressBarRangeInfo = ProgressBarRangeInfo(
-                                    current = sliderBlend,
-                                    range = KaraokeMixCurve.PURE_VOCAL_BLEND..KaraokeMixCurve.PURE_ACCOMP_BLEND
-                                )
-                                setProgress { target ->
-                                    val clamped = KaraokeMixCurve.sanitizeBlend(target)
-                                    sliderBlend = clamped
-                                    onPreviewBlend(clamped)
-                                    onCommitBlend(clamped)
-                                    true
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    // Observe only: the slider underneath may consume the press,
+                                    // so the down must not require an unconsumed change.
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val centerX = size.width / 2f
+                                    val halfSide = size.height / 2f
+                                    val downInCenterSquare =
+                                        abs(down.position.x - centerX) <= halfSide &&
+                                            down.position.y in 0f..size.height.toFloat()
+                                    if (!downInCenterSquare) {
+                                        return@awaitEachGesture
+                                    }
+                                    val touchSlop = viewConfiguration.touchSlop
+                                    var movedBeyondSlop = false
+                                    var released = false
+                                    while (true) {
+                                        // Final pass so the reset lands after the slider's own
+                                        // tap handling already moved the thumb for this press.
+                                        val event = awaitPointerEvent(PointerEventPass.Final)
+                                        val change = event.changes.firstOrNull { it.id == down.id }
+                                            ?: break
+                                        if ((change.position - down.position).getDistance() > touchSlop) {
+                                            movedBeyondSlop = true
+                                        }
+                                        if (!change.pressed) {
+                                            released = true
+                                            break
+                                        }
+                                    }
+                                    if (released && !movedBeyondSlop) {
+                                        latestResetMix()
+                                    }
                                 }
                             }
-                    )
+                    ) {
+                        CookieHorizontalSlider(
+                            value = signedBlend,
+                            onValueChange = { signed ->
+                                val blend = ((signed + 100f) / 200f).coerceIn(
+                                    KaraokeMixCurve.PURE_VOCAL_BLEND,
+                                    KaraokeMixCurve.PURE_ACCOMP_BLEND
+                                )
+                                sliderBlend = blend
+                                onPreviewBlend(blend)
+                            },
+                            onValueChangeFinished = { onCommitBlend(sliderBlend) },
+                            valueRange = -100f..100f,
+                            step = MixSliderStep,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            thumbColor = MaterialTheme.colorScheme.onPrimary,
+                            showCenterMarker = true,
+                            centerAnchored = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(MixSliderHeight)
+                                .semantics {
+                                    contentDescription = sliderCd
+                                    stateDescription = mixStateDescription
+                                    progressBarRangeInfo = ProgressBarRangeInfo(
+                                        current = sliderBlend,
+                                        range = KaraokeMixCurve.PURE_VOCAL_BLEND..KaraokeMixCurve.PURE_ACCOMP_BLEND
+                                    )
+                                    setProgress { target ->
+                                        val clamped = KaraokeMixCurve.sanitizeBlend(target)
+                                        sliderBlend = clamped
+                                        onPreviewBlend(clamped)
+                                        onCommitBlend(clamped)
+                                        true
+                                    }
+                                    // The visible reset button is gone; keep its action
+                                    // reachable for accessibility services.
+                                    customActions = listOf(
+                                        CustomAccessibilityAction(resetCd) {
+                                            latestResetMix()
+                                            true
+                                        }
+                                    )
+                                }
+                        )
+                    }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -461,33 +526,6 @@ private fun KaraokeMixCard(
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.weight(1f)
                         )
-
-                        ExpressiveFilledTonalIconButton(
-                            onClick = {
-                                HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.MEDIUM)
-                                sliderBlend = KaraokeMixCurve.DEFAULT_BLEND
-                                onResetBlend()
-                            },
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = if (isModified) {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
-                                },
-                                contentColor = if (isModified) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                }
-                            ),
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = MaterialSymbolIcon("restart_alt", filled = true),
-                                contentDescription = stringResource(R.string.karaoke_mix_reset_cd),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
 
                         Text(
                             text = stringResource(R.string.karaoke_mix_accompaniment),
