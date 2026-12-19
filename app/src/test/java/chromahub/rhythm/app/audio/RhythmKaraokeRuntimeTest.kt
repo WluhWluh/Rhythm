@@ -173,7 +173,7 @@ class RhythmKaraokeRuntimeTest {
                 liveBlend = 0.75f,
                 localModelState = LocalModelState.Present(
                     file = File("model.tflite"),
-                    byteSize = 2_608_148L,
+                    byteSize = 2_649_928L,
                     sha256 = "abcd",
                     hashMatchStatus = HashMatchStatus.MISMATCH_WITH_PINNED
                 ),

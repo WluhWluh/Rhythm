@@ -6,6 +6,18 @@
 package chromahub.rhythm.app.infrastructure.service.player
 
 /**
+ * Terminal outcome of the most recent [RhythmPlayerEngine.performTransition] invocation so
+ * [TransitionController] can distinguish normal completion or pause from an unplayable next track.
+ */
+enum class TransitionEndReason {
+    COMPLETED,
+    ABORTED_INCOMING_UNREADY,
+    ABORTED_USER_PAUSED,
+    CANCELLED,
+    ERROR
+}
+
+/**
  * Pure gating and sleep-interval rules for [TransitionController] so crossfade scheduling,
  * standby deck preparation, and polling only run while audio is actively playing.
  */
@@ -91,5 +103,35 @@ internal object TransitionSchedulingPolicy {
             fadeMs = fadeMs.coerceAtMost(mediaToWall(incomingDurationMediaMs))
         }
         return fadeMs
+    }
+
+    /**
+     * Returns true when a failed crossfade from [attemptedPair.first] to [attemptedPair.second]
+     * should suppress further automatic crossfade retries for that exact pair until the track,
+     * queue structure, shuffle/repeat mode, seek position, or crossfade toggle changes.
+     *
+     * Why: if the incoming track cannot prepare on the standby deck (for example an unsupported
+     * format or corrupt file), rescheduling crossfade immediately causes a repeated prepare/abort
+     * storm every ~1.3 s. Suppressing retries lets the master player finish the outgoing track
+     * naturally and surface a normal playback error or skip if needed.
+     */
+    fun shouldSuppressPairAfterEnd(
+        endReason: TransitionEndReason,
+        attemptedPair: Pair<String, String>?,
+        currentMediaId: String?
+    ): Boolean {
+        if (attemptedPair == null || currentMediaId == null) return false
+        if (currentMediaId != attemptedPair.first) return false
+        return endReason == TransitionEndReason.ABORTED_INCOMING_UNREADY ||
+            endReason == TransitionEndReason.ERROR
+    }
+
+    fun isPairSuppressed(
+        suppressedPair: Pair<String, String>?,
+        outgoingMediaId: String?,
+        incomingMediaId: String?
+    ): Boolean {
+        if (suppressedPair == null || outgoingMediaId == null || incomingMediaId == null) return false
+        return suppressedPair.first == outgoingMediaId && suppressedPair.second == incomingMediaId
     }
 }

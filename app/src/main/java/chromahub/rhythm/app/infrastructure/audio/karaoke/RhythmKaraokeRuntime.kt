@@ -23,7 +23,7 @@ import chromahub.rhythm.app.core.domain.audio.KaraokeUiState
 import chromahub.rhythm.app.core.domain.audio.KaraokeUnsupportedReason
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.util.diagnostics.PlaybackDiagnosticsLog
-import io.github.wluhwluh.separation.core.model.CausalBand5ModelContract
+import io.github.wluhwluh.separation.core.model.BsLocoRgModelContract
 import io.github.wluhwluh.separation.core.model.HashMatchStatus
 import io.github.wluhwluh.separation.core.model.LocalModelState
 import io.github.wluhwluh.separation.core.model.ModelTransferFailureReason
@@ -132,7 +132,7 @@ class RhythmKaraokeRuntime private constructor(
             // default model URL or digest so the host explicitly controls release provenance.
             val pinnedModelSpec = PinnedReleaseModelSpec(
                 modelId = KaraokeModelSpec.MODEL_ID,
-                contractId = CausalBand5ModelContract.CONTRACT_ID,
+                contractId = BsLocoRgModelContract.CONTRACT_ID,
                 releaseTag = KaraokeModelSpec.RELEASE_TAG,
                 assetFileName = KaraokeModelSpec.ASSET_FILE_NAME,
                 primaryUrl = KaraokeModelSpec.PRIMARY_URL,

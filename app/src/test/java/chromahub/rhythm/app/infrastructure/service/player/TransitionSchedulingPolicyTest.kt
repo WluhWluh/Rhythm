@@ -196,4 +196,68 @@ class TransitionSchedulingPolicyTest {
         assertEquals(4_000L, TransitionSchedulingPolicy.toWallClockMs(1_000L, 0.1f))
         assertEquals(0L, TransitionSchedulingPolicy.toWallClockMs(-50L, 1.0f))
     }
+
+    @Test
+    fun shouldSuppressPairAfterEnd_onlySuppressesUnreadyOrErrorWhileStillOnOutgoingTrack() {
+        val pair = "1027" to "1557"
+        assertTrue(
+            TransitionSchedulingPolicy.shouldSuppressPairAfterEnd(
+                endReason = TransitionEndReason.ABORTED_INCOMING_UNREADY,
+                attemptedPair = pair,
+                currentMediaId = "1027"
+            )
+        )
+        assertTrue(
+            TransitionSchedulingPolicy.shouldSuppressPairAfterEnd(
+                endReason = TransitionEndReason.ERROR,
+                attemptedPair = pair,
+                currentMediaId = "1027"
+            )
+        )
+        assertFalse(
+            TransitionSchedulingPolicy.shouldSuppressPairAfterEnd(
+                endReason = TransitionEndReason.ABORTED_USER_PAUSED,
+                attemptedPair = pair,
+                currentMediaId = "1027"
+            )
+        )
+        assertFalse(
+            TransitionSchedulingPolicy.shouldSuppressPairAfterEnd(
+                endReason = TransitionEndReason.COMPLETED,
+                attemptedPair = pair,
+                currentMediaId = "1027"
+            )
+        )
+        assertFalse(
+            TransitionSchedulingPolicy.shouldSuppressPairAfterEnd(
+                endReason = TransitionEndReason.CANCELLED,
+                attemptedPair = pair,
+                currentMediaId = "1027"
+            )
+        )
+        assertFalse(
+            TransitionSchedulingPolicy.shouldSuppressPairAfterEnd(
+                endReason = TransitionEndReason.ABORTED_INCOMING_UNREADY,
+                attemptedPair = pair,
+                currentMediaId = "1557"
+            )
+        )
+        assertFalse(
+            TransitionSchedulingPolicy.shouldSuppressPairAfterEnd(
+                endReason = TransitionEndReason.ABORTED_INCOMING_UNREADY,
+                attemptedPair = null,
+                currentMediaId = "1027"
+            )
+        )
+    }
+
+    @Test
+    fun isPairSuppressed_matchesExactOrderedPairOnly() {
+        val suppressed = "1027" to "1557"
+        assertTrue(TransitionSchedulingPolicy.isPairSuppressed(suppressed, "1027", "1557"))
+        assertFalse(TransitionSchedulingPolicy.isPairSuppressed(suppressed, "1027", "1558"))
+        assertFalse(TransitionSchedulingPolicy.isPairSuppressed(suppressed, "1557", "1027"))
+        assertFalse(TransitionSchedulingPolicy.isPairSuppressed(null, "1027", "1557"))
+        assertFalse(TransitionSchedulingPolicy.isPairSuppressed(suppressed, null, "1557"))
+    }
 }

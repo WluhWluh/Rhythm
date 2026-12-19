@@ -118,14 +118,14 @@ object KaraokeMixCurve {
  * Official pinned release model metadata displayed in the Model section.
  */
 object KaraokeModelSpec {
-    const val MODEL_ID: String = "pool539-200k-fp16"
-    const val RELEASE_TAG: String = "v1.0.0"
-    const val ASSET_FILE_NAME: String = "pool539-200k-fp16.tflite"
+    const val MODEL_ID: String = "unified-200kT-p3-custom-fp16"
+    const val RELEASE_TAG: String = "causal-bs-locorg-v1"
+    const val ASSET_FILE_NAME: String = "unified-200kT-p3-custom-fp16.tflite"
     const val PRIMARY_URL: String =
-        "https://github.com/WluhWluh/causal-bs-tfc-tdf/releases/download/$RELEASE_TAG/$ASSET_FILE_NAME"
-    const val EXPECTED_BYTE_SIZE: Long = 2_608_148L
+        "https://github.com/WluhWluh/bss-tflite/releases/download/$RELEASE_TAG/$ASSET_FILE_NAME"
+    const val EXPECTED_BYTE_SIZE: Long = 2_649_928L
     const val EXPECTED_SHA256: String =
-        "8ee06e8d67d803c30f4068b4267abfc7517fee0b1ece410e10da95f8b247ecd2"
+        "5e425ce25227182c5a51db4931dcaa87881146c2cb0bce77879b3881818f1a45"
 }
 
 /**

@@ -176,6 +176,9 @@ class RhythmPlayerEngine(
     @Volatile
     private var transitionRunning = false
     @Volatile
+    var lastTransitionEndReason: TransitionEndReason = TransitionEndReason.COMPLETED
+        private set
+    @Volatile
     private var outgoingDeckFinished = false
     private val _transitionRunningFlow = MutableStateFlow(false)
     val transitionRunningFlow: StateFlow<Boolean> = _transitionRunningFlow.asStateFlow()
@@ -1461,6 +1464,7 @@ class RhythmPlayerEngine(
     fun snapCompleteTransition() {
         if (!transitionRunning) return
         Log.d(TAG, "snapCompleteTransition: force-completing active transition")
+        lastTransitionEndReason = TransitionEndReason.COMPLETED
         transitionRunning = false
         _transitionRunningFlow.value = false
         transitionJob?.cancel()
@@ -1496,6 +1500,9 @@ class RhythmPlayerEngine(
     fun cancelNext() {
         transitionJob?.cancel()
         val wasTransitioning = transitionRunning
+        if (wasTransitioning) {
+            lastTransitionEndReason = TransitionEndReason.CANCELLED
+        }
         transitionRunning = false
         _transitionRunningFlow.value = false
         resetTransitionDspState()
@@ -1528,12 +1535,15 @@ class RhythmPlayerEngine(
         PlaybackDiagnosticsLog.recordEvent("engine transition start manual=${settings.isManualSkip}")
         transitionJob = scope.launch {
             var usedTempoSync = false
+            var endReason = TransitionEndReason.COMPLETED
             try {
-                performOverlapTransition(settings, onTempoSyncApplied = { usedTempoSync = true })
+                endReason = performOverlapTransition(settings, onTempoSyncApplied = { usedTempoSync = true })
             } catch (_: CancellationException) {
+                endReason = TransitionEndReason.CANCELLED
                 Log.d(TAG, "Transition cancelled before completion.")
                 PlaybackDiagnosticsLog.recordEvent("engine transition cancelled")
             } catch (e: Exception) {
+                endReason = TransitionEndReason.ERROR
                 Log.e(TAG, "Error performing transition", e)
                 PlaybackDiagnosticsLog.recordTransitionError(
                     context = appContext,
@@ -1552,10 +1562,13 @@ class RhythmPlayerEngine(
                 // Guard against a cancelled transition's finally clearing state or running a
                 // deferred float-output sync after a newer transition replaces transitionJob.
                 if (transitionJob === currentJob) {
+                    // Publish endReason before flipping _transitionRunningFlow so observers waking
+                    // on `transitionRunningFlow.first { !it }` always see the terminal outcome.
+                    lastTransitionEndReason = endReason
                     transitionRunning = false
                     _transitionRunningFlow.value = false
                     transitionJob = null
-                    PlaybackDiagnosticsLog.recordEvent("engine transition end tempoSync=$usedTempoSync")
+                    PlaybackDiagnosticsLog.recordEvent("engine transition end reason=$endReason tempoSync=$usedTempoSync")
                     handleTransitionEnded(usedTempoSync)
                 }
             }
@@ -1573,11 +1586,11 @@ class RhythmPlayerEngine(
     private suspend fun performOverlapTransition(
         settings: TransitionSettings,
         onTempoSyncApplied: () -> Unit = {}
-    ) {
+    ): TransitionEndReason {
         if (playerB.mediaItemCount == 0) {
             playerA.volume = userVolume
             setPauseAtEndOfMediaItems(false)
-            return
+            return TransitionEndReason.ABORTED_INCOMING_UNREADY
         }
 
         val outgoingPlayer = playerA
@@ -1648,6 +1661,10 @@ class RhythmPlayerEngine(
         while (
             !outgoingDeckFinished &&
             readinessChecks < maxReadinessChecks &&
+            // Exit immediately if the standby deck already hit a fatal prepare error or zero-length
+            // EOF instead of burning the full 1.2 s readiness wait before aborting.
+            incomingPlayer.playerError == null &&
+            incomingPlayer.playbackState != Player.STATE_ENDED &&
             (incomingPlayer.playbackState == Player.STATE_BUFFERING || !incomingPlayer.isPlaying) &&
             outgoingPlayer.playWhenReady
         ) {
@@ -1656,13 +1673,23 @@ class RhythmPlayerEngine(
         }
 
         val userPausedDuringPriming = !outgoingPlayer.playWhenReady && !outgoingDeckFinished
-        val incomingPrimed = incomingPlayer.playbackState == Player.STATE_READY &&
+        val incomingPrimed = incomingPlayer.playerError == null &&
+            incomingPlayer.playbackState == Player.STATE_READY &&
             incomingPlayer.playWhenReady
         if (userPausedDuringPriming || (!incomingPrimed && !settings.isManualSkip)) {
+            val abortReason = if (userPausedDuringPriming) {
+                TransitionEndReason.ABORTED_USER_PAUSED
+            } else {
+                TransitionEndReason.ABORTED_INCOMING_UNREADY
+            }
+            val incomingErrorName = incomingPlayer.playerError?.errorCodeName
             Log.d(
                 TAG,
-                "Aborting transition before swap (userPaused=$userPausedDuringPriming, primed=$incomingPrimed, " +
-                    "state=${incomingPlayer.playbackState})"
+                "Aborting transition before swap (reason=$abortReason, userPaused=$userPausedDuringPriming, " +
+                    "primed=$incomingPrimed, state=${incomingPlayer.playbackState}, error=$incomingErrorName)"
+            )
+            PlaybackDiagnosticsLog.recordEvent(
+                "engine transition abort reason=$abortReason state=${incomingPlayer.playbackState} error=$incomingErrorName"
             )
             incomingPlayer.playWhenReady = false
             incomingPlayer.pause()
@@ -1675,7 +1702,7 @@ class RhythmPlayerEngine(
             outgoingDeckFinished = false
             playerB.pauseAtEndOfMediaItems = false
             playerA.volume = userVolume
-            return
+            return abortReason
         }
 
         outgoingPlayer.removeListener(masterPlayerListener)
@@ -1953,6 +1980,7 @@ class RhythmPlayerEngine(
                 playerBFloatOutput = rebuiltFloatOutputB
             }
         }
+        return TransitionEndReason.COMPLETED
     }
 
     fun getActiveReplayGainProcessor(): ReplayGainAudioProcessor? = activeReplayGainProcessor
