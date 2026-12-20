@@ -162,7 +162,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
          * a single setMediaItems call instead. moveMediaItem triggers an IPC
          * round-trip for each call, which freezes the UI on large queues.
          */
-        private const val BULK_REPLACE_THRESHOLD = 80
 
         // SharedPreferences keys
         private const val PREF_GAPLESS_PLAYBACK = "gapless_playback"
@@ -6876,13 +6875,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
             if (newShuffleMode) {
                 // Enable Shuffle
-                if (!queueStateHolder.hasOriginalQueue()) {
-                    queueStateHolder.setOriginalQueueOrder(currentSongs)
-                    queueStateHolder.saveOriginalQueueState(currentSongs, currentQueueSourceName)
-                }
-
                 val currentMediaId = controller.currentMediaItem?.mediaId ?: currentSong?.id
-                val currentPosition = controller.currentPosition
                 val wasPlaying = controller.isPlaying
 
                 if (useExoPlayerShuffle) {
@@ -6898,6 +6891,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         controller.play()
                     }
                 } else {
+                    if (!queueStateHolder.hasOriginalQueue()) {
+                        queueStateHolder.setOriginalQueueOrder(currentSongs)
+                        queueStateHolder.saveOriginalQueueState(currentSongs, currentQueueSourceName)
+                    }
+
                     val currentIndex = currentMediaId
                         ?.let { mediaId -> currentSongs.indexOfFirst { it.id == mediaId }.takeIf { it >= 0 } }
                         ?: controller.currentMediaItemIndex.coerceIn(0, (currentSongs.size - 1).coerceAtLeast(0))
@@ -6909,16 +6907,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         withContext(Dispatchers.Main) {
-                            // For large queues, use bulk replace (1 IPC call) instead of
-                            // per-item moveMediaItem (n IPC calls) which freezes the UI.
-                            if (currentSongs.size > BULK_REPLACE_THRESHOLD) {
-                                replacePlayerQueue(controller, shuffledQueue, currentMediaId, currentPosition)
-                            } else {
-                                val reordered = reorderQueueInPlace(controller, shuffledQueue)
-                                if (!reordered) {
-                                    replacePlayerQueue(controller, shuffledQueue, currentMediaId, currentPosition)
-                                }
-                            }
+                            // Replace only the surrounding segments so the currently playing
+                            // MediaSource is never torn down or re-seeked (O(1) IPC, zero gap).
+                            replaceQueuePreservingCurrent(controller, shuffledQueue, currentMediaId)
 
                             // Keep ExoPlayer shuffle disabled when using manual queue shuffling.
                             controller.shuffleModeEnabled = false
@@ -6945,15 +6936,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     appSettings.setSavedShuffleState(false)
                 }
 
-                if (useExoPlayerShuffle && !queueStateHolder.hasOriginalQueue()) {
-                    controller.shuffleModeEnabled = false
-                    _isShuffleEnabled.value = false
-                    syncQueueWithMediaController()
-                    saveQueueToPersistence()
-                    return@executeCommand
-                }
-
-                if (!queueStateHolder.hasOriginalQueue()) {
+                if ((useExoPlayerShuffle && controller.shuffleModeEnabled) || !queueStateHolder.hasOriginalQueue()) {
                     controller.shuffleModeEnabled = false
                     _isShuffleEnabled.value = false
                     syncQueueWithMediaController()
@@ -6968,7 +6951,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
                 val originalOrder = queueStateHolder.getFilteredOriginalQueue(currentSongs)
                 val wasPlaying = controller.isPlaying
-                val currentPosition = controller.currentPosition
 
                 // When disabling shuffle, preserve the played segment (0 until currentIndex)
                 // and the current song, and restore only the upcoming songs to their original relative order.
@@ -6978,14 +6960,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     originalOrder = originalOrder
                 )
 
-                if (restoredQueue.size > BULK_REPLACE_THRESHOLD) {
-                    replacePlayerQueue(controller, restoredQueue, currentMediaId, currentPosition)
-                } else {
-                    val reordered = reorderQueueInPlace(controller, restoredQueue)
-                    if (!reordered) {
-                        replacePlayerQueue(controller, restoredQueue, currentMediaId, currentPosition)
-                    }
-                }
+                replaceQueuePreservingCurrent(controller, restoredQueue, currentMediaId)
 
                 updateQueueState(restoredQueue)
                 controller.shuffleModeEnabled = false
@@ -7046,67 +7021,78 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Replaces the player timeline with [newQueue] in a single setMediaItems call,
-     * preserving the currently playing song and its position. This is O(1) IPC calls
-     * versus O(n) for reorderQueueInPlace, making it suitable for large queue shuffles.
+     * Updates the player queue to [newQueue] without interrupting the currently playing track.
+     * Replaces only the segments after (and, if needed, before) the active MediaItem in O(1) IPC
+     * calls so ExoPlayer keeps the active MediaSource, decoder, and AudioTrack untouched.
+     * Falls back to full setMediaItems only when the active item cannot be matched in-place.
      */
-    private fun replacePlayerQueue(player: androidx.media3.common.Player, newQueue: List<Song>, currentSongId: String?, currentPosition: Long) {
+    private fun replaceQueuePreservingCurrent(
+        player: androidx.media3.common.Player,
+        newQueue: List<Song>,
+        currentSongId: String?
+    ) {
+        if (newQueue.isEmpty()) return
+
+        val liveSongId = player.currentMediaItem?.mediaId ?: currentSongId
+        val targetIndex = liveSongId
+            ?.let { id -> newQueue.indexOfFirst { it.id == id }.takeIf { it != -1 } }
+            ?: 0
+
+        val playerCount = player.mediaItemCount
+        val playerCurrentIndex = player.currentMediaItemIndex
+        val canPreserveCurrent = playerCount > 0 &&
+            playerCurrentIndex in 0 until playerCount &&
+            liveSongId != null &&
+            player.getMediaItemAt(playerCurrentIndex).mediaId == liveSongId
+
+        if (canPreserveCurrent) {
+            // 1. Replace upcoming segment strictly after playerCurrentIndex.
+            val upcomingItems = if (targetIndex + 1 < newQueue.size) {
+                newQueue.subList(targetIndex + 1, newQueue.size).map { it.toMediaItem() }
+            } else {
+                emptyList()
+            }
+            if (playerCurrentIndex + 1 < playerCount) {
+                if (upcomingItems.isNotEmpty()) {
+                    player.replaceMediaItems(playerCurrentIndex + 1, playerCount, upcomingItems)
+                } else {
+                    player.removeMediaItems(playerCurrentIndex + 1, playerCount)
+                }
+            } else if (upcomingItems.isNotEmpty()) {
+                player.addMediaItems(playerCurrentIndex + 1, upcomingItems)
+            }
+
+            // 2. Replace preceding segment only if it differs from what is already in the player.
+            val prefixMatches = playerCurrentIndex == targetIndex &&
+                (0 until playerCurrentIndex).all { i ->
+                    player.getMediaItemAt(i).mediaId == newQueue[i].id
+                }
+            if (!prefixMatches) {
+                val precedingItems = if (targetIndex > 0) {
+                    newQueue.subList(0, targetIndex).map { it.toMediaItem() }
+                } else {
+                    emptyList()
+                }
+                if (playerCurrentIndex > 0) {
+                    if (precedingItems.isNotEmpty()) {
+                        player.replaceMediaItems(0, playerCurrentIndex, precedingItems)
+                    } else {
+                        player.removeMediaItems(0, playerCurrentIndex)
+                    }
+                } else if (precedingItems.isNotEmpty()) {
+                    player.addMediaItems(0, precedingItems)
+                }
+            }
+            return
+        }
+
+        // Fallback: active item not present in player timeline; rebuild with live playback position.
         val wasPlaying = player.isPlaying
-        val targetIndex = if (currentSongId != null) {
-            newQueue.indexOfFirst { it.id == currentSongId }.takeIf { it != -1 } ?: 0
-        } else 0
-
+        val livePosition = player.currentPosition.coerceAtLeast(0L)
         val mediaItems = newQueue.map { it.toMediaItem() }
-
-        player.setMediaItems(mediaItems, targetIndex, currentPosition)
+        player.setMediaItems(mediaItems, targetIndex, livePosition)
         if (wasPlaying && !player.isPlaying) {
             player.play()
-        }
-    }
-
-    /**
-     * Reorders the player queue in place by moving items to their desired positions.
-     * Returns true if successful, false if the reordering failed and a full replacement is needed.
-     */
-    private fun reorderQueueInPlace(player: androidx.media3.common.Player, desiredQueue: List<Song>): Boolean {
-        return try {
-            val currentIds = mutableListOf<String>()
-            for (i in 0 until player.mediaItemCount) {
-                currentIds.add(player.getMediaItemAt(i).mediaId)
-            }
-
-            val desiredIds = desiredQueue.map { it.id }
-            if (desiredIds.size != currentIds.size) {
-                Log.w(TAG, "Cannot reorder queue in place: size mismatch current=${currentIds.size}, desired=${desiredIds.size}")
-                return false
-            }
-
-            for (targetIndex in desiredIds.indices) {
-                val desiredId = desiredIds[targetIndex]
-                if (currentIds[targetIndex] == desiredId) continue
-
-                var fromIndex = -1
-                for (searchIndex in targetIndex + 1 until currentIds.size) {
-                    if (currentIds[searchIndex] == desiredId) {
-                        fromIndex = searchIndex
-                        break
-                    }
-                }
-
-                if (fromIndex == -1) {
-                    Log.w(TAG, "Cannot reorder queue in place: target mediaId '$desiredId' not found")
-                    return false
-                }
-
-                player.moveMediaItem(fromIndex, targetIndex)
-                val movedId = currentIds.removeAt(fromIndex)
-                currentIds.add(targetIndex, movedId)
-            }
-
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "Cannot reorder queue in place: player operation failed", e)
-            false
         }
     }
 
