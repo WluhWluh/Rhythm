@@ -56,6 +56,7 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
+import io.github.wluhwluh.separation.core.diagnostics.SeparationDiagnostics
 import io.github.wluhwluh.separation.media3.playback.SeparationPlaybackBinding
 import io.github.wluhwluh.separation.media3.playback.SourceSeparationPlaybackHooks
 import chromahub.rhythm.app.util.calculateVolumeIn
@@ -259,6 +260,13 @@ class RhythmPlayerEngine(
                 if (format != null && masterPlayer === targetPlayer) {
                     _currentEngineFormat.value = EngineAudioFormat(format, decoderName)
                 }
+                if (SeparationDiagnostics.enabled) {
+                    SeparationDiagnostics.event(
+                        "DECODER_INIT",
+                        "name=$decoderName initMs=$initializationDurationMs " +
+                            "fmt=${format?.sampleMimeType} ${format?.sampleRate}Hz ch=${format?.channelCount}"
+                    )
+                }
             }
 
             override fun onAudioInputFormatChanged(
@@ -269,6 +277,13 @@ class RhythmPlayerEngine(
                 if (masterPlayer === targetPlayer) {
                     val decoderName = telemetryTracker.getDecoderName(targetPlayer)
                     _currentEngineFormat.value = EngineAudioFormat(format, decoderName)
+                }
+                if (SeparationDiagnostics.enabled) {
+                    SeparationDiagnostics.event(
+                        "DECODER_FORMAT",
+                        "fmt=${format.sampleMimeType} ${format.sampleRate}Hz ch=${format.channelCount} " +
+                            "pcm=${format.pcmEncoding} decoder=${telemetryTracker.getDecoderName(targetPlayer)}"
+                    )
                 }
             }
         }
@@ -395,6 +410,33 @@ class RhythmPlayerEngine(
     /** The master player instance that should be connected to the MediaSession. */
     val masterPlayer: Player
         get() = playerA
+
+    /**
+     * Arms a one-shot hidden pre-roll for a manual seek on the current master deck and returns the
+     * raw deck seek target in milliseconds, or null when the host must seek normally.
+     *
+     * Why this lives on the engine: the service exposes a logical forwarding player to
+     * MediaSession/UI, while the separation binding is attached to the raw deck player that may
+     * switch during crossfade. Keeping the lookup here follows the current master binding and
+     * prevents a manual seek during a crossfade from arming the wrong deck.
+     */
+    fun prepareHiddenSeekPreroll(targetPositionMs: Long, trackKey: String? = null): Long? {
+        if (!::playerA.isInitialized || isTransitionRunning()) return null
+        return playerASeparationBinding?.prepareHiddenSeekPreroll(targetPositionMs, trackKey)
+    }
+
+    /** Cancels a pending hidden pre-roll when a non-hidden seek/track transition supersedes it. */
+    fun cancelHiddenSeekPreroll() {
+        if (::playerA.isInitialized) {
+            playerASeparationBinding?.cancelHiddenSeekPreroll()
+        }
+    }
+
+    /** Whether the master binding still needs logical-position masking for an active hidden seek. */
+    fun isHiddenSeekPrerollDisplayActive(): Boolean {
+        if (!::playerA.isInitialized) return false
+        return playerASeparationBinding?.isHiddenSeekPrerollDisplayActive() == true
+    }
 
     fun isTransitionRunning(): Boolean = transitionRunning || transitionJob?.isActive == true
 

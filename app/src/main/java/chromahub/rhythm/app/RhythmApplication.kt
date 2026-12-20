@@ -30,6 +30,7 @@ import chromahub.rhythm.app.util.ANRWatchdog
 import chromahub.rhythm.app.util.CacheManager
 import chromahub.rhythm.app.util.CrashReporter
 import chromahub.rhythm.app.util.MediaUtils
+import io.github.wluhwluh.separation.core.diagnostics.SeparationDiagnostics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -128,6 +129,8 @@ class RhythmApplication : Application(), ImageLoaderFactory {
         if (BuildConfig.DEBUG) {
             configureLeakCanary()
         }
+        // Diagnostic-only seek/latency trace; gated to debug builds so release pays no logging.
+        SeparationDiagnostics.enabled = BuildConfig.DEBUG
         setStallMonitorEnabled(BuildConfig.DEBUG || settings.mainThreadStallMonitorEnabled.value)
         
         Log.d(TAG, "RhythmApplication initialization complete")

@@ -45,6 +45,7 @@ import androidx.media3.session.SessionResult
 import chromahub.rhythm.app.RhythmApplication
 import chromahub.rhythm.app.activities.MainActivity
 import chromahub.rhythm.app.infrastructure.audio.karaoke.RhythmKaraokeRuntime
+import io.github.wluhwluh.separation.core.diagnostics.SeparationDiagnostics
 import chromahub.rhythm.app.infrastructure.audio.usb.BitPerfectUsbAudioOutputProvider
 import chromahub.rhythm.app.infrastructure.audio.usb.UsbBitPerfectPolicy
 import chromahub.rhythm.app.infrastructure.audio.usb.UsbMixerCandidate
@@ -65,6 +66,9 @@ import chromahub.rhythm.app.util.diagnostics.PlaybackDiagnosticsLog
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
+import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.Locale
 import kotlinx.coroutines.*
@@ -1255,6 +1259,12 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 PlaybackDiagnosticsLog.recordEvent("state=${PlaybackDiagnosticsLog.playbackStateName(playbackState)}")
+                if (SeparationDiagnostics.enabled) {
+                    SeparationDiagnostics.event(
+                        "PLAYER_STATE",
+                        "state=${PlaybackDiagnosticsLog.playbackStateName(playbackState)} pos=${player.currentPosition}ms"
+                    )
+                }
                 if (playbackState == Player.STATE_READY && getPlayerAudioSessionId() != 0) {
                     val currentSessionId = getPlayerAudioSessionId()
                     val needsInit = !audioEffectsInitialized || currentAudioEffectsSessionId != currentSessionId
@@ -1303,6 +1313,12 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 PlaybackDiagnosticsLog.recordEvent("playing=$isPlaying pos=${player.currentPosition}ms")
+                if (SeparationDiagnostics.enabled) {
+                    SeparationDiagnostics.event(
+                        "PLAYER_PLAYING",
+                        "isPlaying=$isPlaying pos=${player.currentPosition}ms"
+                    )
+                }
                 musicHapticsController?.isPlaybackActive = isPlaying
                 SessionMarker.updateBreadcrumb(
                     applicationContext,
@@ -1387,6 +1403,13 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                             "idx=${oldPosition.mediaItemIndex}->${newPosition.mediaItemIndex}"
                     )
                 }
+                if (reason == Player.DISCONTINUITY_REASON_SEEK && SeparationDiagnostics.enabled) {
+                    SeparationDiagnostics.event(
+                        "SEEK_DISCONTINUITY",
+                        "pos=${oldPosition.positionMs}->${newPosition.positionMs}ms " +
+                            "idx=${oldPosition.mediaItemIndex}->${newPosition.mediaItemIndex}"
+                    )
+                }
                 if (reason == Player.DISCONTINUITY_REASON_SEEK && appSettings.broadcastStatusEnabled.value) {
                     statusBroadcaster.broadcastPlaystateChanged(
                         isPlaying = isPlaybackActiveForBroadcast(player),
@@ -1406,7 +1429,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         playerListener?.let { player.addListener(it) }
         
         // Initialize transition controller for crossfade scheduling
-        transitionController = TransitionController(rhythmPlayerEngine, appSettings, applicationContext)
+        transitionController = TransitionController(
+            engine = rhythmPlayerEngine,
+            appSettings = appSettings,
+            context = applicationContext,
+            observedPlayerProvider = {
+                if (::player.isInitialized) player else rhythmPlayerEngine.masterPlayer
+            },
+        )
         transitionController.initialize()
         
         // Apply current settings
@@ -2609,48 +2639,221 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
     }
     
+    /** Logical target of a manual hidden pre-roll seek while the raw player is decoded earlier. */
+    private data class HiddenSeekState(
+        val targetPositionMs: Long,
+        val mediaItemId: String?,
+        val mediaItemIndex: Int,
+    )
+
     private class ServiceForwardingPlayer(
-        rawPlayer: Player,
+        private val rawDelegate: Player,
         private val serviceRef: java.lang.ref.WeakReference<MediaPlaybackService>
-    ) : ForwardingPlayer(rawPlayer) {
+    ) : ForwardingPlayer(rawDelegate) {
+        @Volatile
+        private var hiddenSeekState: HiddenSeekState? = null
+        @Volatile
+        private var previousHiddenTargetMs: Long = C.TIME_UNSET
+        private val listenerProxies =
+            IdentityHashMap<Player.Listener, Player.Listener>()
+
+        // Why a private listener: automatic track changes (including repeat-one or duplicate
+        // mediaId entries) must drop any lingering mask even if no further UI polling happens.
+        private val mediaTransitionListener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                hiddenSeekState = null
+                previousHiddenTargetMs = C.TIME_UNSET
+                serviceRef.get()?.cancelHiddenSeekPreroll()
+            }
+        }
+
+        init {
+            super.addListener(mediaTransitionListener)
+        }
+
         fun detach() {
+            hiddenSeekState = null
+            previousHiddenTargetMs = C.TIME_UNSET
+            super.removeListener(mediaTransitionListener)
             serviceRef.clear()
+        }
+
+        private fun clearHiddenSeekState(service: MediaPlaybackService?) {
+            hiddenSeekState = null
+            previousHiddenTargetMs = C.TIME_UNSET
+            service?.cancelHiddenSeekPreroll()
+        }
+
+        private fun currentHiddenSeekForCurrentItem(): HiddenSeekState? {
+            val hidden = hiddenSeekState ?: return null
+            if (hidden.mediaItemId != currentMediaItem?.mediaId ||
+                hidden.mediaItemIndex != currentMediaItemIndex
+            ) {
+                hiddenSeekState = null
+                previousHiddenTargetMs = C.TIME_UNSET
+                serviceRef.get()?.cancelHiddenSeekPreroll()
+                return null
+            }
+            return hidden
+        }
+
+        private fun clampHiddenPosition(positionMs: Long): Long {
+            val hidden = currentHiddenSeekForCurrentItem() ?: return positionMs
+            val displayActive = serviceRef.get()?.isHiddenSeekPrerollDisplayActive() == true
+            if (displayActive) {
+                // Raw ExoPlayer can still report the previous position (e.g. backward seek) or the
+                // physical raw lead-in position until the sink emits target-aligned PCM.
+                return hidden.targetPositionMs
+            }
+            if (positionMs != C.TIME_UNSET && positionMs >= hidden.targetPositionMs) {
+                // The sink has started emitting target-aligned PCM, so the raw player clock has
+                // caught up to the logical target; stop masking from here on.
+                hiddenSeekState = null
+                previousHiddenTargetMs = C.TIME_UNSET
+                if (SeparationDiagnostics.enabled) {
+                    SeparationDiagnostics.event(
+                        "HIDDEN_UI_CATCHUP",
+                        "rawPositionMs=$positionMs targetMs=${hidden.targetPositionMs}",
+                    )
+                }
+                return positionMs
+            }
+            return hidden.targetPositionMs
+        }
+
+        private fun clampHiddenBufferedPosition(positionMs: Long): Long {
+            val hidden = currentHiddenSeekForCurrentItem() ?: return positionMs
+            val displayActive = serviceRef.get()?.isHiddenSeekPrerollDisplayActive() == true
+            if (displayActive) {
+                // Avoid exposing the old track position's buffered range while the raw seek has not
+                // been consumed by the sink yet.
+                return hidden.targetPositionMs
+            }
+            return if (positionMs == C.TIME_UNSET || positionMs < hidden.targetPositionMs) {
+                hidden.targetPositionMs
+            } else {
+                positionMs
+            }
+        }
+
+        private fun performSeekTo(
+            mediaItemIndex: Int,
+            positionMs: Long,
+            allowHiddenPreroll: Boolean,
+        ) {
+            val service = serviceRef.get()
+            val previousTargetMs = hiddenSeekState
+                ?.takeIf {
+                    it.mediaItemId == currentMediaItem?.mediaId &&
+                        it.mediaItemIndex == currentMediaItemIndex
+                }
+                ?.targetPositionMs
+            clearHiddenSeekState(service)
+            if (service != null &&
+                allowHiddenPreroll &&
+                mediaItemIndex == currentMediaItemIndex &&
+                positionMs >= 0L
+            ) {
+                val durationMs = duration
+                val targetMs = if (durationMs != C.TIME_UNSET && durationMs > 0L && positionMs > durationMs) {
+                    durationMs
+                } else {
+                    positionMs
+                }
+                val itemId = currentMediaItem?.mediaId
+                val rawSeekTargetMs = service.prepareHiddenSeekPreroll(targetMs, itemId)
+                if (rawSeekTargetMs != null) {
+                    hiddenSeekState = HiddenSeekState(
+                        targetPositionMs = targetMs,
+                        mediaItemId = itemId,
+                        mediaItemIndex = mediaItemIndex,
+                    )
+                    previousHiddenTargetMs = previousTargetMs ?: C.TIME_UNSET
+                    if (SeparationDiagnostics.enabled) {
+                        SeparationDiagnostics.noteSeek(
+                            "service",
+                            "hiddenSeek idx=$mediaItemIndex target=${targetMs}ms raw=${rawSeekTargetMs}ms " +
+                                "offset=${targetMs - rawSeekTargetMs}ms item=$itemId",
+                        )
+                    }
+                    super.seekTo(mediaItemIndex, rawSeekTargetMs)
+                    return
+                }
+            }
+            if (SeparationDiagnostics.enabled) {
+                SeparationDiagnostics.noteSeek("service", "seekTo idx=$mediaItemIndex pos=${positionMs}ms")
+            }
+            super.seekTo(mediaItemIndex, positionMs)
+        }
+
+        override fun seekTo(positionMs: Long) {
+            val index = currentMediaItemIndex
+            if (index == C.INDEX_UNSET) {
+                val service = serviceRef.get()
+                clearHiddenSeekState(service)
+                if (SeparationDiagnostics.enabled) {
+                    SeparationDiagnostics.noteSeek("service", "seekTo pos=${positionMs}ms")
+                }
+                super.seekTo(positionMs)
+                return
+            }
+            performSeekTo(index, positionMs, allowHiddenPreroll = true)
         }
 
         override fun seekToNext() {
             val service = serviceRef.get()
+            clearHiddenSeekState(service)
             if (service == null || !service.skipWithCrossfade(toNext = true)) {
+                if (SeparationDiagnostics.enabled) {
+                    SeparationDiagnostics.noteSeek("service", "seekToNext")
+                }
                 super.seekToNext()
             }
         }
 
         override fun seekToNextMediaItem() {
             val service = serviceRef.get()
+            clearHiddenSeekState(service)
             if (service == null || !service.skipWithCrossfade(toNext = true)) {
+                if (SeparationDiagnostics.enabled) {
+                    SeparationDiagnostics.noteSeek("service", "seekToNextMediaItem")
+                }
                 super.seekToNextMediaItem()
             }
         }
 
         override fun seekToPrevious() {
             val service = serviceRef.get()
+            clearHiddenSeekState(service)
             if (service == null || !service.skipWithCrossfade(toNext = false)) {
+                if (SeparationDiagnostics.enabled) {
+                    SeparationDiagnostics.noteSeek("service", "seekToPrevious")
+                }
                 super.seekToPrevious()
             }
         }
 
         override fun seekToPreviousMediaItem() {
             val service = serviceRef.get()
+            clearHiddenSeekState(service)
             if (service == null || !service.skipWithCrossfade(toNext = false)) {
+                if (SeparationDiagnostics.enabled) {
+                    SeparationDiagnostics.noteSeek("service", "seekToPreviousMediaItem")
+                }
                 super.seekToPreviousMediaItem()
             }
         }
 
         override fun seekToDefaultPosition(mediaItemIndex: Int) {
             val service = serviceRef.get()
+            clearHiddenSeekState(service)
             if (service != null && mediaItemIndex != currentMediaItemIndex && mediaItemIndex in 0 until mediaItemCount) {
                 if (service.skipWithCrossfadeToIndex(mediaItemIndex)) {
                     return
                 }
+            }
+            if (SeparationDiagnostics.enabled) {
+                SeparationDiagnostics.noteSeek("service", "seekToDefaultPosition idx=$mediaItemIndex")
             }
             super.seekToDefaultPosition(mediaItemIndex)
         }
@@ -2659,11 +2862,171 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             val service = serviceRef.get()
             if (service != null && mediaItemIndex != currentMediaItemIndex && mediaItemIndex in 0 until mediaItemCount) {
                 if (service.skipWithCrossfadeToIndex(mediaItemIndex, positionMs)) {
+                    clearHiddenSeekState(service)
                     return
                 }
             }
-            super.seekTo(mediaItemIndex, positionMs)
+            performSeekTo(
+                mediaItemIndex = mediaItemIndex,
+                positionMs = positionMs,
+                allowHiddenPreroll = mediaItemIndex == currentMediaItemIndex,
+            )
         }
+
+        override fun getCurrentPosition(): Long = clampHiddenPosition(super.getCurrentPosition())
+
+        override fun getContentPosition(): Long = clampHiddenPosition(super.getContentPosition())
+
+        override fun getBufferedPosition(): Long =
+            clampHiddenBufferedPosition(super.getBufferedPosition())
+
+        override fun getContentBufferedPosition(): Long =
+            clampHiddenBufferedPosition(super.getContentBufferedPosition())
+
+        override fun addListener(listener: Player.Listener) {
+            val proxy = synchronized(listenerProxies) {
+                listenerProxies.getOrPut(listener) { createPositionMaskingListener(listener) }
+            }
+            super.addListener(proxy)
+        }
+
+        override fun removeListener(listener: Player.Listener) {
+            val proxy = synchronized(listenerProxies) {
+                listenerProxies.remove(listener)
+            } ?: listener
+            super.removeListener(proxy)
+        }
+
+        /**
+         * Why listeners are proxied: Media3 forwards the raw player's `onPositionDiscontinuity`
+         * with the physical raw lead-in position, and MediaSession/UI listeners registered on this
+         * wrapper would otherwise briefly see the progress bar/lyrics jump back. The raw `Player`
+         * argument in `onEvents` is also replaced so listeners polling it see the masked wrapper.
+         */
+        private fun createPositionMaskingListener(listener: Player.Listener): Player.Listener {
+            val forwardingPlayer: Player = this
+            val handler = java.lang.reflect.InvocationHandler { _, method, args ->
+                val forwardedArgs = if (args == null) {
+                    null
+                } else if (args.any { it === rawDelegate }) {
+                    Array<Any?>(args.size) { index ->
+                        val arg = args[index]
+                        if (arg === rawDelegate) forwardingPlayer else arg
+                    }
+                } else {
+                    args
+                }
+                if (method != null &&
+                    method.name == "onPositionDiscontinuity" &&
+                    forwardedArgs != null &&
+                    forwardedArgs.size == 3 &&
+                    forwardedArgs[0] is Player.PositionInfo &&
+                    forwardedArgs[1] is Player.PositionInfo
+                ) {
+                    val oldPosition = maskOldPositionInfo(forwardedArgs[0] as Player.PositionInfo)
+                    val newPosition = maskNewPositionInfo(forwardedArgs[1] as Player.PositionInfo)
+                    invokeListenerMethod(listener, method, arrayOf(oldPosition, newPosition, forwardedArgs[2]))
+                } else {
+                    invokeListenerMethod(listener, method, forwardedArgs)
+                }
+            }
+            return Proxy.newProxyInstance(
+                Player.Listener::class.java.classLoader,
+                arrayOf(Player.Listener::class.java),
+                handler,
+            ) as Player.Listener
+        }
+
+        private fun invokeListenerMethod(
+            listener: Player.Listener,
+            method: java.lang.reflect.Method,
+            args: Array<out Any?>?,
+        ): Any? {
+            return try {
+                if (args == null) {
+                    method.invoke(listener)
+                } else {
+                    method.invoke(listener, *args)
+                }
+            } catch (e: InvocationTargetException) {
+                throw e.targetException
+            }
+        }
+
+        private fun maskOldPositionInfo(positionInfo: Player.PositionInfo): Player.PositionInfo {
+            val previousTarget = previousHiddenTargetMs
+            if (previousTarget == C.TIME_UNSET) return positionInfo
+            val positionMs = if (positionInfo.positionMs == C.TIME_UNSET) {
+                positionInfo.positionMs
+            } else {
+                maxOf(positionInfo.positionMs, previousTarget)
+            }
+            val contentPositionMs = if (positionInfo.contentPositionMs == C.TIME_UNSET) {
+                positionInfo.contentPositionMs
+            } else {
+                maxOf(positionInfo.contentPositionMs, previousTarget)
+            }
+            if (positionMs == positionInfo.positionMs && contentPositionMs == positionInfo.contentPositionMs) {
+                return positionInfo
+            }
+            return copyPositionInfo(positionInfo, positionMs, contentPositionMs)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun maskNewPositionInfo(positionInfo: Player.PositionInfo): Player.PositionInfo {
+            val hidden = currentHiddenSeekForCurrentItem() ?: return positionInfo
+            val target = hidden.targetPositionMs
+            val displayActive = serviceRef.get()?.isHiddenSeekPrerollDisplayActive() == true
+            if (!displayActive &&
+                positionInfo.positionMs >= target &&
+                positionInfo.contentPositionMs >= target
+            ) {
+                return positionInfo
+            }
+            val positionMs = if (displayActive) target else maxOf(positionInfo.positionMs, target)
+            val contentPositionMs = if (displayActive) target else maxOf(positionInfo.contentPositionMs, target)
+            return copyPositionInfo(positionInfo, positionMs, contentPositionMs)
+        }
+
+        @Suppress("DEPRECATION")
+        private fun copyPositionInfo(
+            positionInfo: Player.PositionInfo,
+            positionMs: Long,
+            contentPositionMs: Long,
+        ): Player.PositionInfo = Player.PositionInfo(
+            positionInfo.windowUid,
+            positionInfo.windowIndex,
+            positionInfo.mediaItem,
+            positionInfo.periodUid,
+            positionInfo.periodIndex,
+            positionMs,
+            contentPositionMs,
+            positionInfo.adGroupIndex,
+            positionInfo.adIndexInAdGroup,
+        )
+    }
+
+    private var suppressHiddenSeekPrerollArm = false
+
+    /**
+     * Arms the active separation binding for a hidden manual-seek pre-roll. Returns the physical
+     * raw-player seek target when separation can consume the real decoded lead, or null for an
+     * ordinary seek (disabled/unsupported separation, near-start target, or internal seek).
+     */
+    private fun prepareHiddenSeekPreroll(targetPositionMs: Long, trackKey: String?): Long? {
+        if (suppressHiddenSeekPrerollArm || !::rhythmPlayerEngine.isInitialized) return null
+        return rhythmPlayerEngine.prepareHiddenSeekPreroll(targetPositionMs, trackKey)
+    }
+
+    private fun cancelHiddenSeekPreroll() {
+        if (::rhythmPlayerEngine.isInitialized) {
+            rhythmPlayerEngine.cancelHiddenSeekPreroll()
+        }
+    }
+
+    private fun isHiddenSeekPrerollDisplayActive(): Boolean {
+        if (!::rhythmPlayerEngine.isInitialized) return false
+        return rhythmPlayerEngine.isHiddenSeekPrerollDisplayActive()
     }
 
     private fun wrapPlayer(rawPlayer: Player): Player {
@@ -3142,7 +3505,12 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                                         } else {
                                             player.currentPosition
                                         }
-                                        player.seekTo(currentIndex, targetPos)
+                                        suppressHiddenSeekPrerollArm = true
+                                        try {
+                                            player.seekTo(currentIndex, targetPos)
+                                        } finally {
+                                            suppressHiddenSeekPrerollArm = false
+                                        }
                                         player.prepare()
                                         if (payload.shouldPlay) {
                                             player.play()
