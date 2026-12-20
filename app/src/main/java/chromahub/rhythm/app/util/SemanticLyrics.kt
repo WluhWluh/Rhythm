@@ -379,6 +379,9 @@ private val rtl =
 
 fun applyAutoWordSync(syncedLyrics: SemanticLyrics.SyncedLyrics) {
     syncedLyrics.text.forEach { line ->
+        // Never synthesize word timings for translated/supplemental lines; they render as static
+        // secondary lines under the primary lyric and should not trigger word-by-word mode.
+        if (line.isTranslated) return@forEach
         if (line.words != null) return@forEach
         if (line.text.isBlank()) return@forEach
         if (line.end <= line.start) return@forEach

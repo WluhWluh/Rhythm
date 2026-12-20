@@ -116,21 +116,26 @@ object RhythmLyricsParser {
                 
                 if (words.isNotEmpty()) {
                     val mainText = WordByWordLyricsPolicy.formatLineText(words)
-                    
+                    val mainCanonical = canonicalText(mainText)
+
                     var translation: String? = null
                     var romanization: String? = null
-                    
+
                     line.backgroundText?.forEach { bgText ->
                         val trimmedBg = bgText.trim()
                         if (trimmedBg.isEmpty()) return@forEach
-                        
+
+                        val strippedText = stripSupplementalDelimiters(trimmedBg)
+                        val strippedCanonical = canonicalText(strippedText)
+                        // Guard against duplicate backgroundText mirroring the line's own mainText.
+                        if (strippedCanonical.isEmpty() || strippedCanonical == mainCanonical) return@forEach
+
                         val kind = inferSupplementalKind(
                             mainText = mainText,
                             candidateText = trimmedBg,
                             candidateBackground = line.background ?: false
                         )
-                        
-                        val strippedText = stripSupplementalDelimiters(trimmedBg)
+
                         if (kind == SupplementalLineKind.ROMANIZATION) {
                             romanization = appendSupplementalUnique(romanization, strippedText).takeIf { it.isNotBlank() }
                         } else {

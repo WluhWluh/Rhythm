@@ -222,18 +222,19 @@ object LrcUtils {
 
     fun convertSemanticLyricsToWordByWord(syncedLyrics: SyncedLyrics): String? {
         val hasRealWordTiming = syncedLyrics.text.any { line ->
+            if (line.isTranslated) return@any false
             val words = line.words
             words != null && words.isNotEmpty() && (words.size > 1 || words.any { it.begin != line.start || (it.endInclusive != null && it.endInclusive != line.end) })
         }
         if (!hasRealWordTiming) return null
 
-        val rhythmWordLines = syncedLyrics.text.mapNotNull { line ->
-            // Skip instrumental / gap lines — leave them as timing gaps
-            if (isInstrumentalLine(line.text)) return@mapNotNull null
-
+        fun buildLineEntry(
+            line: SemanticLyrics.LyricLine,
+            supplementalTexts: List<String>
+        ): MutableMap<String, Any?>? {
             val words = line.words
             val wordMaps: List<Map<String, Any>> = if (words != null) {
-                // Real word-by-word data from the parser
+                // Real or auto-synced word-by-word data from the parser
                 words.mapNotNull { word ->
                     val text = try {
                         line.text.substring(word.charRange)
@@ -248,7 +249,7 @@ object LrcUtils {
                 }
             } else {
                 val trimmed = line.text.trim()
-                if (trimmed.isBlank()) return@mapNotNull null
+                if (trimmed.isBlank()) return null
                 listOf(
                     mapOf(
                         "text" to trimmed,
@@ -260,15 +261,15 @@ object LrcUtils {
                 )
             }
 
-            if (wordMaps.isEmpty()) return@mapNotNull null
+            if (wordMaps.isEmpty()) return null
 
             val lineEndtime = wordMaps.maxOfOrNull {
                 (it["endtime"] as? Long) ?: 0L
             } ?: line.end.toLong()
 
-            val bgList = if (line.isTranslated) listOf("(${line.text.trim()})") else null
+            val bgList = supplementalTexts.takeIf { it.isNotEmpty() }
 
-            mutableMapOf<String, Any?>(
+            return mutableMapOf<String, Any?>(
                 "text" to wordMaps,
                 "background" to (line.speaker?.isBackground == true),
                 "backgroundText" to bgList,
@@ -278,6 +279,53 @@ object LrcUtils {
                 "endIsImplicit" to line.endIsImplicit
             )
         }
+
+        // Group by start timestamp so translated/supplemental lines attach directly to their
+        // primary line's backgroundText instead of being emitted as separate competing main lines
+        // (which caused RhythmLyricsParser's non-ASCII heuristic to promote translations over ASCII
+        // originals and duplicate the translation in the subtitle area).
+        val rhythmWordLines = mutableListOf<MutableMap<String, Any?>>()
+        val groupedByStart = syncedLyrics.text
+            .filter { it.text.isNotBlank() && !isInstrumentalLine(it.text) }
+            .groupBy { it.start }
+
+        groupedByStart.forEach { (_, groupLines) ->
+            val nonTranslatedLines = groupLines.filter { !it.isTranslated }
+            val translatedLines = groupLines.filter { it.isTranslated }
+
+            val primaryLine = nonTranslatedLines.firstOrNull { it.speaker?.isBackground != true && it.words != null }
+                ?: nonTranslatedLines.firstOrNull { it.speaker?.isBackground != true }
+                ?: nonTranslatedLines.firstOrNull { it.words != null }
+                ?: nonTranslatedLines.firstOrNull()
+                ?: groupLines.first()
+
+            // Preserve distinct non-translated background vocal lines (e.g. TTML/ELRC bg vocals)
+            // as separate entries, while attaching translated/supplemental lines to primaryLine.
+            val separateBgVocals = nonTranslatedLines.filter {
+                it !== primaryLine && it.speaker?.isBackground == true
+            }
+            val supplementalLines = buildList {
+                nonTranslatedLines.forEach { line ->
+                    if (line !== primaryLine && line.speaker?.isBackground != true) {
+                        add(line)
+                    }
+                }
+                translatedLines.forEach { line ->
+                    if (line !== primaryLine) {
+                        add(line)
+                    }
+                }
+            }
+            val supplementalTexts = supplementalLines
+                .map { it.text.trim() }
+                .filter { it.isNotBlank() }
+
+            buildLineEntry(primaryLine, supplementalTexts)?.let { rhythmWordLines.add(it) }
+            separateBgVocals.forEach { bgLine ->
+                buildLineEntry(bgLine, emptyList())?.let { rhythmWordLines.add(it) }
+            }
+        }
+
         return if (rhythmWordLines.isNotEmpty()) Gson().toJson(rhythmWordLines) else null
     }
 }
