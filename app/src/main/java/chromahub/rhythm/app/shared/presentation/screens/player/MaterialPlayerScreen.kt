@@ -436,10 +436,9 @@ fun MaterialPlayerScreen(
         }
     )
 
-    var showLoaderInPlayPauseButton by remember { mutableStateOf(false) }
-    LaunchedEffect(isMediaLoading, isSeeking) {
-        showLoaderInPlayPauseButton = isMediaLoading || isSeeking
-    }
+    // Decouple loading indicator from synthetic `isSeeking` and apply a 200ms grace period
+    // to real `isMediaLoading` (STATE_BUFFERING) via a standalone helper composable.
+    val showLoaderInPlayPauseButton = rememberDebouncedMediaLoading(isMediaLoading = isMediaLoading)
 
     val lyricsActive = showLyrics && uiState.showLyricsView
     val allowAutoHideLyricsControls = materialAutoHideLyricsControls && !isTablet && !isTwoPaneLandscape

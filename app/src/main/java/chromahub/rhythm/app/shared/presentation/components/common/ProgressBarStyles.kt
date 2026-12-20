@@ -415,6 +415,7 @@ fun StyledProgressBar(
 
     val latestOnSeek by rememberUpdatedState(onSeek)
     val latestOnSeekFinished by rememberUpdatedState(onSeekFinished)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
 
     var isPointerSeeking by remember { mutableStateOf(false) }
     val effectiveInteracting = isInteracting || isPointerSeeking
@@ -445,6 +446,19 @@ fun StyledProgressBar(
 
         val start = renderedNormalizedProgress.floatValue
         if (abs(start - target) <= 0.0001f) {
+            renderedNormalizedProgress.floatValue = target
+            return@LaunchedEffect
+        }
+
+        // Only interpolate continuous small forward playback ticks while actively playing.
+        // Snap immediately when paused, after a stale pause/background gap (>500ms), or on
+        // discontinuous jumps (e.g. track switch resetting to 0 or seek) so the bar never
+        // slowly creeps across the track over the elapsed pause duration.
+        val isContinuousForwardTick = latestIsPlaying &&
+            intervalMs <= 500L &&
+            target > start &&
+            (target - start) <= 0.1f
+        if (!isContinuousForwardTick) {
             renderedNormalizedProgress.floatValue = target
             return@LaunchedEffect
         }

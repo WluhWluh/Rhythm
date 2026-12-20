@@ -468,7 +468,9 @@ fun ExpressivePlayerScreen(
     val totalTimeMs = song?.duration?.takeIf { it > 0 } ?: resolvedDurationMs.takeIf { it > 0 } ?: 0L
     val currentTimeMs = musicViewModel?.currentPositionMs?.collectAsState()?.value
         ?: (progressValue * totalTimeMs).toLong()
-    val showBuffering = isMediaLoading || isSeeking
+    // Decouple loading indicator from synthetic `isSeeking` and apply a 200ms grace period
+    // to real `isMediaLoading` (STATE_BUFFERING) via a standalone helper composable.
+    val showBuffering = rememberDebouncedMediaLoading(isMediaLoading = isMediaLoading)
 
     LaunchedEffect(lyricsVisible, lyricsControlsVisible, lastLyricsInteractionTime, autoHideLyricsControls) {
         if (lyricsVisible && autoHideLyricsControls && lyricsControlsVisible) {

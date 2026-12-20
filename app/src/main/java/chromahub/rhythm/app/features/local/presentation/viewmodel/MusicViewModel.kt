@@ -4525,21 +4525,28 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 
                 if (playbackState == Player.STATE_READY) {
-                    // Always prefer controller.duration; only fallback if unset (for UI robustness)
-                    val controllerDuration = controller.duration.takeIf { it > 0 }
-                    if (controllerDuration != null) {
-                        _duration.value = controllerDuration
-                        Log.d(TAG, "Duration updated from controller: $controllerDuration")
-                        
-                        // Update progress immediately for better UI responsiveness
-                        val currentProgress = controller.currentPosition.toFloat() / controllerDuration.toFloat()
-                        _progress.value = currentProgress.coerceIn(0f, 1f)
-                    } else {
-                        // Only use fallback if controller duration is not yet available
-                        val fallbackDuration = resolvePlaybackDuration(controller)
-                        if (fallbackDuration > 0) {
-                            _duration.value = fallbackDuration
-                            Log.d(TAG, "Duration fallback: $fallbackDuration (controller duration not ready)")
+                    // Only suppress stale outgoing-track duration/position while a manual skip
+                    // (e.g. crossfade prep) is actively pending; never block permanently if a swap aborts.
+                    val currentSongId = _currentSong.value?.id
+                    val controllerMediaId = controller.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() }
+                    val isControllerSynced = !isPendingSkipActive() || currentSongId == null || controllerMediaId == null || controllerMediaId == currentSongId
+                    if (isControllerSynced) {
+                        // Always prefer controller.duration; only fallback if unset (for UI robustness)
+                        val controllerDuration = controller.duration.takeIf { it > 0 }
+                        if (controllerDuration != null) {
+                            _duration.value = controllerDuration
+                            Log.d(TAG, "Duration updated from controller: $controllerDuration")
+
+                            // Update progress immediately for better UI responsiveness
+                            val currentProgress = controller.currentPosition.toFloat() / controllerDuration.toFloat()
+                            _progress.value = currentProgress.coerceIn(0f, 1f)
+                        } else {
+                            // Only use fallback if controller duration is not yet available
+                            val fallbackDuration = resolvePlaybackDuration(controller)
+                            if (fallbackDuration > 0) {
+                                _duration.value = fallbackDuration
+                                Log.d(TAG, "Duration fallback: $fallbackDuration (controller duration not ready)")
+                            }
                         }
                     }
                 } else if (playbackState == Player.STATE_ENDED) {
@@ -4591,6 +4598,24 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
+            val incomingMediaId = mediaItem?.mediaId?.takeIf { it.isNotBlank() }
+            if (isPendingSkipActive()) {
+                if (incomingMediaId == pendingSkipFromSongId && incomingMediaId != pendingSkipTargetSongId) {
+                    // When crossfade is enabled, MediaPlaybackService keeps the outgoing player active
+                    // while preparing the secondary player, causing MediaSession to briefly reconcile
+                    // back to the outgoing song (with reason 0 or 2). Ignore that transient rollback
+                    // while the 800ms reconcile window is active so _currentSong and _progress do not
+                    // bounce; if the crossfade aborts, reconcilePendingSkipWithController() restores it.
+                    Log.d(TAG, "Ignoring stale crossfade rollback transition to $incomingMediaId (reason=$reason) while skipping to $pendingSkipTargetSongId")
+                    return
+                } else if (incomingMediaId == pendingSkipTargetSongId && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
+                    // Post-swap transition to the target song arrived; clear the guard.
+                    clearPendingSkip()
+                } else if (incomingMediaId != null && incomingMediaId != pendingSkipTargetSongId) {
+                    clearPendingSkip()
+                }
+            }
+
             if (
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
                 mediaItem?.mediaId != null &&
@@ -4616,6 +4641,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             
             // Reset progress to 0 for immediate UI feedback
             _progress.value = 0f
+            _currentPositionMs.value = 0L
             
             // Update current song and queue position
             mediaItem?.let { item ->
@@ -4761,8 +4787,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         // Cancel existing job if running
         progressUpdateJob?.cancel()
         
-        // Reset progress to 0 when starting a new song
-        _progress.value = 0f
+        // Do NOT reset _progress to 0f here: startProgressUpdates() is also called on resume and
+        // playback state transitions (BUFFERING/READY), so forcing 0f causes brief jumps to start.
+        // Track switches already reset _progress explicitly in skipToNext/skipToPrevious/onMediaItemTransition.
         
         // Start a new coroutine to update progress based on playing state
         progressUpdateJob = viewModelScope.launch {
@@ -4794,6 +4821,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private fun updateProgress() {
         mediaController?.let { controller ->
             val currentSongId = _currentSong.value?.id
+            val controllerMediaId = controller.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() }
+            if (isPendingSkipActive() && currentSongId != null && controllerMediaId != null && controllerMediaId != currentSongId) {
+                // Skip polling only during the short pending-skip window so the outgoing track's
+                // stale position does not bounce _progress back to middle while crossfade prepares.
+                return
+            }
             if (currentSongId != lastMonotonicSongId) {
                 lastMonotonicSongId = currentSongId
                 lastMonotonicPositionMs = 0L
@@ -6485,6 +6518,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 controller.pause()
                 _isPlaying.value = false
                 progressUpdateJob?.cancel()
+                if (isPendingSkipActive()) {
+                    // Pausing during crossfade prep aborts the swap in RhythmPlayerEngine;
+                    // reconcile quickly so UI matches the actual active track if swap aborts.
+                    scheduleQuickPendingSkipReconcile()
+                }
                 RhythmThemeEffectTrigger.onPlaybackAction(RhythmThemeGlitchAction.PLAY_PAUSE)
             } else {
                 pausedByZeroVolume = false
@@ -6507,6 +6545,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             controller.pause()
             _isPlaying.value = false
             progressUpdateJob?.cancel()
+            if (isPendingSkipActive()) {
+                scheduleQuickPendingSkipReconcile()
+            }
         }
     }
 
@@ -6555,6 +6596,81 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private var lastSkipTime = 0L
     private val SKIP_DEBOUNCE_MS = 400L
+    // Tracks an in-flight manual skip to filter out MediaSession's temporary rollback to the
+    // outgoing track while MediaPlaybackService prepares a crossfade transition, with automatic
+    // reconciliation if the crossfade swap is aborted (e.g. user paused before swap).
+    private var pendingSkipFromSongId: String? = null
+    private var pendingSkipTargetSongId: String? = null
+    private var pendingSkipDeadlineMs: Long = 0L
+    private var pendingSkipReconcileJob: Job? = null
+
+    private fun isPendingSkipActive(): Boolean {
+        if (pendingSkipTargetSongId == null) return false
+        if (android.os.SystemClock.elapsedRealtime() >= pendingSkipDeadlineMs) {
+            clearPendingSkip()
+            return false
+        }
+        return true
+    }
+
+    private fun markPendingSkip(fromSongId: String?, targetSongId: String?) {
+        if (fromSongId != null && targetSongId != null && fromSongId != targetSongId) {
+            pendingSkipFromSongId = fromSongId
+            pendingSkipTargetSongId = targetSongId
+            val timeoutMs = 800L
+            pendingSkipDeadlineMs = android.os.SystemClock.elapsedRealtime() + timeoutMs
+            pendingSkipReconcileJob?.cancel()
+            pendingSkipReconcileJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(timeoutMs)
+                reconcilePendingSkipWithController()
+            }
+        } else {
+            clearPendingSkip()
+        }
+    }
+
+    private fun scheduleQuickPendingSkipReconcile() {
+        if (pendingSkipTargetSongId == null) return
+        pendingSkipDeadlineMs = minOf(
+            pendingSkipDeadlineMs,
+            android.os.SystemClock.elapsedRealtime() + 150L
+        )
+        pendingSkipReconcileJob?.cancel()
+        pendingSkipReconcileJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(150L)
+            reconcilePendingSkipWithController()
+        }
+    }
+
+    private fun clearPendingSkip() {
+        pendingSkipReconcileJob?.cancel()
+        pendingSkipReconcileJob = null
+        pendingSkipFromSongId = null
+        pendingSkipTargetSongId = null
+        pendingSkipDeadlineMs = 0L
+    }
+
+    private fun reconcilePendingSkipWithController() {
+        val expectedTargetId = pendingSkipTargetSongId ?: return
+        clearPendingSkip()
+        val controller = mediaController ?: return
+        val actualMediaItem = controller.currentMediaItem ?: return
+        val actualMediaId = actualMediaItem.mediaId.takeIf { it.isNotBlank() } ?: return
+        if (actualMediaId != expectedTargetId && _currentSong.value?.id == expectedTargetId) {
+            Log.d(TAG, "Reconciling aborted skip: expected=$expectedTargetId, actual=$actualMediaId")
+            resolveSongFromMediaItem(actualMediaItem)?.let { actualSong ->
+                _currentSong.value = actualSong
+                _isFavorite.value = _favoriteSongs.value.contains(actualSong.id)
+                syncQueueWithMediaController()
+                fetchLyricsForCurrentSong(forceRefresh = false)
+            }
+            val controllerDuration = controller.duration.takeIf { it > 0 }
+            if (controllerDuration != null) {
+                _duration.value = controllerDuration
+            }
+            updateProgress()
+        }
+    }
 
     fun skipToNext() {
         val currentTime = System.currentTimeMillis()
@@ -6586,7 +6702,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         _currentQueue.value = currentQueue.copy(currentIndex = newIndex)
                         
                         // Reset progress to 0 for immediate UI feedback
+                        markPendingSkip(fromSongId = _currentSong.value?.id, targetSongId = nextSong.id)
                         _progress.value = 0f
+                        _currentPositionMs.value = 0L
                         _currentSong.value = nextSong
                         updateRecentlyPlayed(nextSong)
                         _isFavorite.value = _favoriteSongs.value.contains(nextSong.id)
@@ -6618,8 +6736,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // If current position is past the threshold, restart current song
             if (controller.currentPosition > REWIND_THRESHOLD_MS) {
                 Log.d(TAG, "Current position (${controller.currentPosition}ms) > threshold (${REWIND_THRESHOLD_MS}ms), restarting current song.")
+                clearPendingSkip()
                 controller.seekTo(0)
                 _progress.value = 0f // Immediately reset progress for UI
+                _currentPositionMs.value = 0L
+                lastMonotonicPositionMs = 0L
             } else {
                 // Otherwise, skip to the actual previous song
                 if (controller.hasPreviousMediaItem()) {
@@ -6638,7 +6759,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             _currentQueue.value = currentQueue.copy(currentIndex = newIndex)
 
+                            markPendingSkip(fromSongId = _currentSong.value?.id, targetSongId = prevSong.id)
                             _progress.value = 0f
+                            _currentPositionMs.value = 0L
                             _currentSong.value = prevSong
                             updateRecentlyPlayed(prevSong)
                             _isFavorite.value = _favoriteSongs.value.contains(prevSong.id)
@@ -6653,8 +6776,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     Log.d(TAG, "No previous song available, restarting current song.")
                     // If no previous song, but still within threshold, restart current song
+                    clearPendingSkip()
                     controller.seekTo(0)
                     _progress.value = 0f // Immediately reset progress for UI
+                    _currentPositionMs.value = 0L
+                    lastMonotonicPositionMs = 0L
                 }
             }
         }
