@@ -216,6 +216,22 @@ android {
 
 androidComponents {
     onVariants { variant ->
+        val subsetSymbolsTask = tasks.register<SubsetMaterialSymbolsTask>(
+            "subset${variant.name.replaceFirstChar { it.uppercase() }}MaterialSymbols"
+        ) {
+            sourceFont.set(layout.projectDirectory.file("src/main/fonts-src/material_symbols_outlined.ttf"))
+            kotlinSources.from(
+                fileTree(layout.projectDirectory.dir("src/main/java")) {
+                    include("**/*.kt")
+                }
+            )
+            extraIcons.set(emptySet())
+        }
+        variant.sources.res?.addGeneratedSourceDirectory(
+            subsetSymbolsTask,
+            SubsetMaterialSymbolsTask::outputResDir
+        )
+
         variant.outputs.forEach { output ->
             val abiSuffix = output.filters
                 .find { it.filterType == FilterConfiguration.FilterType.ABI }
