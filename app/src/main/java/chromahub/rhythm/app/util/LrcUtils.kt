@@ -235,14 +235,25 @@ object LrcUtils {
             val words = line.words
             val wordMaps: List<Map<String, Any>> = if (words != null) {
                 // Real or auto-synced word-by-word data from the parser
+                var prevCharEndExclusive: Int? = null
                 words.mapNotNull { word ->
                     val text = try {
                         line.text.substring(word.charRange)
                     } catch (e: Exception) { "" }
                     if (text.isBlank() || isInstrumentalLine(text)) return@mapNotNull null
+                    val wordStartIdx = word.charRange.first
+                    val wordEndExclusive = word.charRange.last + 1
+                    val isPart = prevCharEndExclusive?.let { prevEnd ->
+                        if (prevEnd <= wordStartIdx && wordStartIdx <= line.text.length) {
+                            line.text.substring(prevEnd, wordStartIdx).none { it.isWhitespace() }
+                        } else {
+                            false
+                        }
+                    } ?: false
+                    prevCharEndExclusive = wordEndExclusive
                     mapOf(
                         "text" to text,
-                        "part" to false,
+                        "part" to isPart,
                         "timestamp" to word.begin.toLong(),
                         "endtime" to (word.endInclusive ?: word.begin).toLong()
                     )

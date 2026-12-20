@@ -377,6 +377,152 @@ private val rtl =
         Character.DIRECTIONALITY_RIGHT_TO_LEFT_OVERRIDE
     )
 
+private val AUTO_SYNC_OPENING_PUNCTUATION = setOf(
+    '(', '[', '{', '「', '『', '【', '《', '“', '‘', '¿', '¡', '（', '〈', '〔', '［', '｛'
+)
+
+private val AUTO_SYNC_CLOSING_PUNCTUATION = setOf(
+    ',', '.', '!', '?', ':', ';', ')', ']', '}', '”', '’',
+    '、', '。', '，', '．', '！', '？', '：', '；', '）', '」', '』', '】', '》', '〉', '〕', '］', '｝',
+    '…', '~', '～', '—', '–', '·'
+)
+
+private val AUTO_SYNC_PAUSE_PUNCTUATION = setOf(
+    ',', ';', ':', '!', '?', '，', '、', '；', '：', '。', '！', '？', '…', '—'
+)
+
+private val AUTO_SYNC_KANA_MODIFIERS = setOf(
+    'ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ', 'ゃ', 'ゅ', 'ょ', 'っ', 'ゎ',
+    'ァ', 'ィ', 'ゥ', 'ェ', 'ォ', 'ャ', 'ュ', 'ョ', 'ッ', 'ヮ', 'ヵ', 'ヶ', 'ー'
+)
+
+private fun isAutoSyncSyllableUnit(codePoint: Int, splitHangul: Boolean): Boolean {
+    if (WordByWordLyricsPolicy.isCjkOrKanaCodePoint(codePoint)) return true
+    return splitHangul && Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HANGUL
+}
+
+/**
+ * Tokenizes a lyric line into exact [IntRange] spans for synthetic word-by-word timing:
+ * - CJK / Kana characters split per character (attaching small kana modifiers and prolonged marks).
+ * - Hangul splits per syllable block when the line has no whitespace, and keeps word groups otherwise.
+ * - Western / alphanumeric runs stay grouped as words and split cleanly at whitespace or CJK boundaries.
+ * - Opening punctuation attaches to the following token; closing/pause punctuation attaches to the preceding token.
+ */
+internal fun tokenizeForAutoWordSync(text: String): List<IntRange> {
+    val tokens = mutableListOf<IntRange>()
+    val splitHangul = text.trim().none { it.isWhitespace() }
+    var pendingPrefixStart = -1
+    var pendingPrefixEnd = -1
+    var currentStart = -1
+    var currentEnd = -1
+
+    fun flushCurrent() {
+        if (currentStart != -1) {
+            val start = if (pendingPrefixStart != -1) pendingPrefixStart else currentStart
+            tokens.add(start until currentEnd)
+            pendingPrefixStart = -1
+            pendingPrefixEnd = -1
+            currentStart = -1
+            currentEnd = -1
+        }
+    }
+
+    var i = 0
+    val length = text.length
+    while (i < length) {
+        val cp = Character.codePointAt(text, i)
+        val charCount = Character.charCount(cp)
+        val nextI = i + charCount
+
+        when {
+            Character.isWhitespace(cp) -> {
+                flushCurrent()
+                if (pendingPrefixStart != -1) {
+                    tokens.add(pendingPrefixStart until pendingPrefixEnd)
+                    pendingPrefixStart = -1
+                    pendingPrefixEnd = -1
+                }
+            }
+
+            charCount == 1 && text[i] in AUTO_SYNC_OPENING_PUNCTUATION -> {
+                flushCurrent()
+                if (pendingPrefixStart == -1) {
+                    pendingPrefixStart = i
+                }
+                pendingPrefixEnd = nextI
+            }
+
+            charCount == 1 && text[i] in AUTO_SYNC_CLOSING_PUNCTUATION -> {
+                if (currentStart != -1) {
+                    currentEnd = nextI
+                } else if (tokens.isNotEmpty() && tokens.last().last + 1 == i) {
+                    tokens[tokens.lastIndex] = tokens.last().first until nextI
+                } else {
+                    if (currentStart == -1) currentStart = i
+                    currentEnd = nextI
+                }
+            }
+
+            charCount == 1 && text[i] in AUTO_SYNC_KANA_MODIFIERS -> {
+                flushCurrent()
+                if (pendingPrefixStart == -1 && tokens.isNotEmpty() && tokens.last().last + 1 == i) {
+                    tokens[tokens.lastIndex] = tokens.last().first until nextI
+                } else {
+                    val start = if (pendingPrefixStart != -1) pendingPrefixStart else i
+                    tokens.add(start until nextI)
+                    pendingPrefixStart = -1
+                    pendingPrefixEnd = -1
+                }
+            }
+
+            isAutoSyncSyllableUnit(cp, splitHangul) -> {
+                flushCurrent()
+                val start = if (pendingPrefixStart != -1) pendingPrefixStart else i
+                tokens.add(start until nextI)
+                pendingPrefixStart = -1
+                pendingPrefixEnd = -1
+            }
+
+            else -> {
+                if (currentStart == -1) currentStart = i
+                currentEnd = nextI
+            }
+        }
+        i = nextI
+    }
+
+    flushCurrent()
+    if (pendingPrefixStart != -1) {
+        if (tokens.isNotEmpty() && tokens.last().last + 1 == pendingPrefixStart) {
+            tokens[tokens.lastIndex] = tokens.last().first until pendingPrefixEnd
+        } else {
+            tokens.add(pendingPrefixStart until pendingPrefixEnd)
+        }
+    }
+    return tokens
+}
+
+private fun estimateAutoSyncTokenWeight(text: String, range: IntRange): Float {
+    var weight = 0f
+    var i = range.first
+    val endExclusive = range.last + 1
+    while (i < endExclusive) {
+        val cp = Character.codePointAt(text, i)
+        val charCount = Character.charCount(cp)
+        val script = Character.UnicodeScript.of(cp)
+        weight += when {
+            charCount == 1 && text[i] in AUTO_SYNC_KANA_MODIFIERS -> 0.35f
+            WordByWordLyricsPolicy.isCjkOrKanaCodePoint(cp) || script == Character.UnicodeScript.HANGUL -> 1.0f
+            charCount == 1 && text[i] in AUTO_SYNC_PAUSE_PUNCTUATION -> 0.25f
+            charCount == 1 && (text[i] in AUTO_SYNC_OPENING_PUNCTUATION || text[i] in AUTO_SYNC_CLOSING_PUNCTUATION) -> 0f
+            Character.isWhitespace(cp) -> 0f
+            else -> 0.35f
+        }
+        i += charCount
+    }
+    return weight.coerceAtLeast(0.35f)
+}
+
 fun applyAutoWordSync(syncedLyrics: SemanticLyrics.SyncedLyrics) {
     syncedLyrics.text.forEach { line ->
         // Never synthesize word timings for translated/supplemental lines; they render as static
@@ -387,16 +533,19 @@ fun applyAutoWordSync(syncedLyrics: SemanticLyrics.SyncedLyrics) {
         if (line.end <= line.start) return@forEach
         // Don't inject fake word timings into instrumental / gap markers
         if (LrcUtils.isInstrumentalLine(line.text)) return@forEach
-        val tokens = line.text.split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (tokens.size < 2) return@forEach
+        val tokenRanges = tokenizeForAutoWordSync(line.text)
+        if (tokenRanges.size < 2) return@forEach
+
+        val tokenWeights = tokenRanges.map { estimateAutoSyncTokenWeight(line.text, it) }
+        val totalWeight = tokenWeights.sum().coerceAtLeast(0.35f)
 
         // When the end time is implicit (= next line's start), the line duration includes
-        // silence/gaps. Cap it to a realistic singing duration so word timings don't bleed
-        // into what should be a gap. Heuristic: ~120 ms per character, capped at 8 s.
+        // silence/gaps. Cap it to a realistic singing duration using syllable-weighted pacing
+        // (~380 ms per CJK/Hangul syllable + 400 ms phrase-end sustain, ~133 ms per Latin char),
+        // capped at 12 s (always clamped by implicitEnd when the next line arrives sooner).
         val implicitEnd = line.end
         val effectiveEnd: ULong = if (line.endIsImplicit) {
-            val totalChars = line.text.trim().length
-            val estimatedMs = (totalChars * 120L).coerceIn(500L, 8000L)
+            val estimatedMs = (400L + (totalWeight * 380f).toLong()).coerceIn(1000L, 12000L)
             val estimated = line.start + estimatedMs.toULong()
             // Never exceed the actual implicit end
             minOf(estimated, implicitEnd)
@@ -405,20 +554,18 @@ fun applyAutoWordSync(syncedLyrics: SemanticLyrics.SyncedLyrics) {
         }
 
         val lineDuration = effectiveEnd - line.start
-        val totalChars = tokens.sumOf { it.length }
-        var charIdx = 0
         val newWords = mutableListOf<SemanticLyrics.Word>()
         var accumulatedTime = 0uL
-        for ((i, token) in tokens.withIndex()) {
-            val tokenStart = line.text.indexOf(token, charIdx)
-            val tokenEnd = tokenStart + token.length
-            charIdx = tokenEnd
-            val charRatio = token.length.toFloat() / totalChars
-            val wordDuration = (lineDuration.toFloat() * charRatio).toULong()
+        for ((i, range) in tokenRanges.withIndex()) {
+            val weightRatio = tokenWeights[i] / totalWeight
+            val wordDuration = (lineDuration.toFloat() * weightRatio).toULong()
             val wordStart = line.start + accumulatedTime
-            val wordEndInclusive = if (i == tokens.lastIndex) effectiveEnd - 1uL
-                else wordStart + wordDuration - 1uL
-            newWords.add(SemanticLyrics.Word(wordStart, wordEndInclusive, tokenStart..<tokenEnd, isRtl = false))
+            val wordEndInclusive = if (i == tokenRanges.lastIndex) {
+                if (effectiveEnd > wordStart) effectiveEnd - 1uL else wordStart
+            } else {
+                if (wordDuration > 0uL) wordStart + wordDuration - 1uL else wordStart
+            }
+            newWords.add(SemanticLyrics.Word(wordStart, wordEndInclusive, range, isRtl = false))
             accumulatedTime += wordDuration
         }
         line.words = newWords
