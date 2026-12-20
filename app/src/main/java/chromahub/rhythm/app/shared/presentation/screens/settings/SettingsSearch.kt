@@ -1724,7 +1724,8 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             keywords = listOf("system theme", "auto", "automatic", "follow system", "dark light"),
             icon = RhythmIcons.Settings,
             route = SettingsRoutes.THEME_CUSTOMIZATION,
-            parentScreen = context.getString(R.string.settings_theme_customization)
+            parentScreen = context.getString(R.string.settings_theme_customization),
+            settingKey = "useSystemTheme"
         ))
         add(SearchableSettingItem(
             id = "theme_dark_mode",
@@ -3076,6 +3077,467 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             route = SettingsRoutes.EXPRESSIVE_SHAPES,
             parentScreen = context.getString(R.string.settings_shapes),
             settingKey = "expressiveShapeMiniPlayer"
+        ))
+
+        // ======================== AUDIO ENGINE & DECODER EXTENSIONS ========================
+        add(SearchableSettingItem(
+            id = "audio_engine_prefer_hw",
+            title = context.getString(R.string.settings_audio_engine_prefer_hw),
+            description = context.getString(R.string.settings_audio_engine_prefer_hw_desc),
+            keywords = listOf("hardware", "decoder", "mediacodec", "dsp", "offload", "audio engine"),
+            icon = MaterialSymbolIcon("memory", filled = true),
+            route = SettingsRoutes.EXTERNAL_CAPABILITIES,
+            parentScreen = context.getString(R.string.settings_category_external_capabilities_title)
+        ))
+        add(SearchableSettingItem(
+            id = "audio_engine_float_output",
+            title = context.getString(R.string.settings_audio_engine_float_output),
+            description = context.getString(R.string.settings_audio_engine_float_output_desc),
+            keywords = listOf("32-bit", "float", "pcm", "hi-res", "high resolution", "dac", "audio engine"),
+            icon = MaterialSymbolIcon("graphic_eq", filled = true),
+            route = SettingsRoutes.EXTERNAL_CAPABILITIES,
+            parentScreen = context.getString(R.string.settings_category_external_capabilities_title)
+        ))
+        add(SearchableSettingItem(
+            id = "external_caps_reset",
+            title = context.getString(R.string.settings_external_caps_reset),
+            description = context.getString(R.string.settings_external_caps_reset_desc),
+            keywords = listOf("reset", "default", "audio engine", "decoder", "restore"),
+            icon = MaterialSymbolIcon("restart_alt", filled = true),
+            route = SettingsRoutes.EXTERNAL_CAPABILITIES,
+            parentScreen = context.getString(R.string.settings_category_external_capabilities_title)
+        ))
+        add(SearchableSettingItem(
+            id = "decoder_engine_ffmpeg",
+            title = context.getString(R.string.decoder_engine_ffmpeg),
+            description = context.getString(R.string.decoder_engine_ffmpeg_desc),
+            keywords = listOf("ffmpeg", "decoder", "codec", "alac", "wma", "ac3", "dts", "flac"),
+            icon = MaterialSymbolIcon("extension", filled = true),
+            route = SettingsRoutes.DECODER_EXTENSIONS,
+            parentScreen = context.getString(R.string.settings_category_decoder_extensions_title)
+        ))
+        add(SearchableSettingItem(
+            id = "decoder_engine_midi",
+            title = context.getString(R.string.decoder_engine_midi),
+            description = context.getString(R.string.decoder_engine_midi_desc),
+            keywords = listOf("midi", "synthesizer", "mid", "synth", "decoder"),
+            icon = MaterialSymbolIcon("extension", filled = true),
+            route = SettingsRoutes.DECODER_EXTENSIONS,
+            parentScreen = context.getString(R.string.settings_category_decoder_extensions_title)
+        ))
+        add(SearchableSettingItem(
+            id = "decoder_engine_flac",
+            title = context.getString(R.string.decoder_engine_flac),
+            description = context.getString(R.string.decoder_engine_flac_desc),
+            keywords = listOf("flac", "lossless", "native", "decoder", "codec"),
+            icon = MaterialSymbolIcon("extension", filled = true),
+            route = SettingsRoutes.DECODER_EXTENSIONS,
+            parentScreen = context.getString(R.string.settings_category_decoder_extensions_title)
+        ))
+        add(SearchableSettingItem(
+            id = "decoder_engine_opus",
+            title = context.getString(R.string.decoder_engine_opus),
+            description = context.getString(R.string.decoder_engine_opus_desc),
+            keywords = listOf("opus", "native", "decoder", "codec"),
+            icon = MaterialSymbolIcon("extension", filled = true),
+            route = SettingsRoutes.DECODER_EXTENSIONS,
+            parentScreen = context.getString(R.string.settings_category_decoder_extensions_title)
+        ))
+        add(SearchableSettingItem(
+            id = "decoder_extensions_reset",
+            title = context.getString(R.string.settings_decoder_extensions_reset),
+            description = context.getString(R.string.settings_decoder_extensions_reset_desc),
+            keywords = listOf("reset", "decoder", "extensions", "default", "restore"),
+            icon = MaterialSymbolIcon("restart_alt", filled = true),
+            route = SettingsRoutes.DECODER_EXTENSIONS,
+            parentScreen = context.getString(R.string.settings_category_decoder_extensions_title)
+        ))
+
+        // ======================== VIPER4ANDROID DSP ========================
+        add(SearchableSettingItem(
+            id = "viper_output_device",
+            title = context.getString(R.string.viper_output_device_title),
+            description = context.getString(R.string.settings_viper_desc),
+            keywords = listOf("viper", "output", "device", "target", "speaker", "headset", "bluetooth", "usb"),
+            icon = MaterialSymbolIcon("device_hub"),
+            route = SettingsRoutes.VIPER,
+            parentScreen = context.getString(R.string.settings_viper_title)
+        ))
+        add(SearchableSettingItem(
+            id = "viper_auto_device_profile",
+            title = context.getString(R.string.viper_auto_device_profile),
+            description = context.getString(R.string.viper_auto_device_profile_desc),
+            keywords = listOf("viper", "auto switch", "profile", "device", "headphone", "bluetooth"),
+            icon = MaterialSymbolIcon("sync_alt"),
+            route = SettingsRoutes.VIPER,
+            parentScreen = context.getString(R.string.settings_viper_title)
+        ))
+        add(SearchableSettingItem(
+            id = "viper_ui_complexity",
+            title = context.getString(R.string.viper_ui_complexity),
+            description = context.getString(R.string.settings_viper_desc),
+            keywords = listOf("viper", "dsp", "interface", "mode", "beginner", "expert", "ui"),
+            icon = MaterialSymbolIcon("tune"),
+            route = SettingsRoutes.VIPER,
+            parentScreen = context.getString(R.string.settings_viper_title)
+        ))
+        add(SearchableSettingItem(
+            id = "viper_ddc_headphone",
+            title = context.getString(R.string.viper_ddc_headphone),
+            description = context.getString(R.string.settings_viper_desc),
+            keywords = listOf("viper", "ddc", "headphone", "model", "correction", "profile"),
+            icon = MaterialSymbolIcon("developer_board", filled = true),
+            route = SettingsRoutes.VIPER,
+            parentScreen = context.getString(R.string.settings_viper_title)
+        ))
+        add(SearchableSettingItem(
+            id = "viper_save_profile",
+            title = context.getString(R.string.viper_save_to_file),
+            description = context.getString(R.string.viper_save_to_file_desc),
+            keywords = listOf("viper", "save", "export", "profile", "json", "file", "backup"),
+            icon = MaterialSymbolIcon("save", filled = true),
+            route = SettingsRoutes.VIPER,
+            parentScreen = context.getString(R.string.settings_viper_title)
+        ))
+        add(SearchableSettingItem(
+            id = "viper_load_profile",
+            title = context.getString(R.string.viper_load_from_file),
+            description = context.getString(R.string.viper_load_from_file_desc),
+            keywords = listOf("viper", "load", "import", "profile", "json", "file", "restore"),
+            icon = MaterialSymbolIcon("file_open", filled = true),
+            route = SettingsRoutes.VIPER,
+            parentScreen = context.getString(R.string.settings_viper_title)
+        ))
+        add(SearchableSettingItem(
+            id = "viper_export_profile",
+            title = context.getString(R.string.viper_export_profile),
+            description = context.getString(R.string.viper_export_profile_desc),
+            keywords = listOf("viper", "export", "copy", "clipboard", "share", "profile"),
+            icon = MaterialSymbolIcon("content_copy", filled = true),
+            route = SettingsRoutes.VIPER,
+            parentScreen = context.getString(R.string.settings_viper_title)
+        ))
+
+        // ======================== EQUALIZER, KARAOKE & CRASH LOGS ========================
+        add(SearchableSettingItem(
+            id = "double_precision_peq_enabled",
+            title = "64-bit PEQ",
+            description = context.getString(R.string.settings_equalizer_desc),
+            keywords = listOf("peq", "parametric", "64-bit", "double precision", "autoeq", "equalizer", "eq", "apo"),
+            icon = RhythmIcons.Equalizer,
+            route = SettingsRoutes.EQUALIZER,
+            parentScreen = context.getString(R.string.settings_equalizer_title),
+            settingKey = "double_precision_peq_enabled"
+        ))
+        add(SearchableSettingItem(
+            id = "karaoke_vocal_mix",
+            title = context.getString(R.string.karaoke_mix_slider_cd),
+            description = context.getString(R.string.settings_karaoke_desc),
+            keywords = listOf("karaoke", "vocal", "accompaniment", "instrumental", "mix", "slider", "balance"),
+            icon = MaterialSymbolIcon("mic_external_on", filled = true),
+            route = SettingsRoutes.KARAOKE,
+            parentScreen = context.getString(R.string.settings_karaoke_title)
+        ))
+        add(SearchableSettingItem(
+            id = "karaoke_model",
+            title = context.getString(R.string.karaoke_section_model),
+            description = context.getString(R.string.karaoke_model_missing_detail),
+            keywords = listOf("karaoke", "model", "tflite", "download", "import", "ai", "separation"),
+            icon = MaterialSymbolIcon("download"),
+            route = SettingsRoutes.KARAOKE,
+            parentScreen = context.getString(R.string.settings_karaoke_title)
+        ))
+        add(SearchableSettingItem(
+            id = "crash_log_clear_all",
+            title = context.getString(R.string.settings_clear_all_logs),
+            description = context.getString(R.string.settings_clear_all_logs_desc),
+            keywords = listOf("clear", "delete", "crash", "logs", "diagnostics", "history"),
+            icon = MaterialSymbolIcon("delete_sweep", filled = true),
+            route = SettingsRoutes.CRASH_LOG_HISTORY,
+            parentScreen = context.getString(R.string.settings_crash_log_history)
+        ))
+
+        // ======================== PLAYER, LYRICS & PREVIEW PLAYER EXTRAS ========================
+        add(SearchableSettingItem(
+            id = "player_playback_theme",
+            title = context.getString(R.string.playercustomizationsettingsscreen_playback_theme),
+            description = context.getString(R.string.miniplayercustomizationsettingsscreen_choose_between_rhythm_default),
+            keywords = listOf("playback theme", "player style", "rhythm", "material", "expressive", "ui"),
+            icon = MaterialSymbolIcon("palette"),
+            route = SettingsRoutes.PLAYER_CUSTOMIZATION,
+            parentScreen = context.getString(R.string.settings_player_customization)
+        ))
+        add(SearchableSettingItem(
+            id = "player_background_style",
+            title = context.getString(R.string.player_background_style),
+            description = context.getString(R.string.player_material_background_style_desc),
+            keywords = listOf("player background", "blur", "gradient", "mesh", "ambient", "backdrop", "style"),
+            icon = MaterialSymbolIcon("blur_on"),
+            route = SettingsRoutes.PLAYER_CUSTOMIZATION,
+            parentScreen = context.getString(R.string.settings_player_customization)
+        ))
+        add(SearchableSettingItem(
+            id = "player_merge_controls",
+            title = context.getString(R.string.player_merge_controls),
+            description = context.getString(R.string.player_merge_controls_desc),
+            keywords = listOf("merge", "lyrics", "favorite", "bottom bar", "controls", "player"),
+            icon = MaterialSymbolIcon("merge_type"),
+            route = SettingsRoutes.PLAYER_CUSTOMIZATION,
+            parentScreen = context.getString(R.string.settings_player_customization)
+        ))
+        add(SearchableSettingItem(
+            id = "player_expressive_bottom_buttons",
+            title = context.getString(R.string.settings_expressive_bottom_buttons),
+            description = context.getString(R.string.settings_expressive_bottom_buttons_desc),
+            keywords = listOf("bottom buttons", "customize", "reorder", "player controls", "actions"),
+            icon = MaterialSymbolIcon("reorder"),
+            route = SettingsRoutes.PLAYER_CUSTOMIZATION,
+            parentScreen = context.getString(R.string.settings_player_customization)
+        ))
+        add(SearchableSettingItem(
+            id = "player_ambient_intensity",
+            title = context.getString(R.string.player_ambient_intensity),
+            description = context.getString(R.string.player_ambient_intensity_requires_ambient),
+            keywords = listOf("ambient", "intensity", "opacity", "backdrop", "background", "brightness"),
+            icon = MaterialSymbolIcon("opacity"),
+            route = SettingsRoutes.PLAYER_CUSTOMIZATION,
+            parentScreen = context.getString(R.string.settings_player_customization)
+        ))
+        add(SearchableSettingItem(
+            id = "player_karaoke_slider",
+            title = context.getString(R.string.settings_karaoke_slider),
+            description = context.getString(R.string.settings_karaoke_slider_desc),
+            keywords = listOf("karaoke", "slider", "vocal", "player", "accompaniment"),
+            icon = MaterialSymbolIcon("mic_external_on", filled = true),
+            route = SettingsRoutes.PLAYER_CUSTOMIZATION,
+            parentScreen = context.getString(R.string.settings_player_customization)
+        ))
+        add(SearchableSettingItem(
+            id = "lyrics_tap_for_immersive",
+            title = context.getString(R.string.playercustomizationsettingsscreen_tap_lyrics_for_immersive),
+            description = context.getString(R.string.lyrics_settings_open_fullscreen_desc),
+            keywords = listOf("tap lyrics", "immersive", "fullscreen", "full screen", "lyrics"),
+            icon = MaterialSymbolIcon("fullscreen", filled = true),
+            route = SettingsRoutes.LYRICS,
+            parentScreen = context.getString(R.string.settings_lyrics_source)
+        ))
+        add(SearchableSettingItem(
+            id = "lyrics_transition",
+            title = context.getString(R.string.settings_lyrics_transition),
+            description = context.getString(R.string.lyrics_settings_switch_animation_desc),
+            keywords = listOf("lyrics", "transition", "animation", "scroll", "fade", "effect"),
+            icon = MaterialSymbolIcon("animation"),
+            route = SettingsRoutes.LYRICS,
+            parentScreen = context.getString(R.string.settings_lyrics_source)
+        ))
+        add(SearchableSettingItem(
+            id = "lyrics_word_display_style",
+            title = context.getString(R.string.lyrics_settings_word_display_style),
+            description = context.getString(R.string.lyrics_settings_word_display_style_desc),
+            keywords = listOf("word by word", "karaoke", "highlight", "style", "gradient", "synced lyrics"),
+            icon = MaterialSymbolIcon("gradient"),
+            route = SettingsRoutes.LYRICS,
+            parentScreen = context.getString(R.string.settings_lyrics_source)
+        ))
+        add(SearchableSettingItem(
+            id = "lyrics_export_preferences",
+            title = context.getString(R.string.lyrics_export_preferences),
+            description = context.getString(R.string.lyrics_export_preferences_desc),
+            keywords = listOf("export", "lyrics", "preferences", "csv", "backup"),
+            icon = MaterialSymbolIcon("upload"),
+            route = SettingsRoutes.LYRICS,
+            parentScreen = context.getString(R.string.settings_lyrics_source)
+        ))
+        add(SearchableSettingItem(
+            id = "lyrics_import_preferences",
+            title = context.getString(R.string.lyrics_import_preferences),
+            description = context.getString(R.string.lyrics_import_preferences_desc),
+            keywords = listOf("import", "lyrics", "preferences", "csv", "restore"),
+            icon = MaterialSymbolIcon("download"),
+            route = SettingsRoutes.LYRICS,
+            parentScreen = context.getString(R.string.settings_lyrics_source)
+        ))
+        add(SearchableSettingItem(
+            id = "external_player_audio_details",
+            title = context.getString(R.string.external_player_audio_details),
+            description = context.getString(R.string.external_player_audio_details_desc),
+            keywords = listOf("preview player", "external player", "track details", "audio details", "bitrate", "codec"),
+            icon = MaterialSymbolIcon("info"),
+            route = SettingsRoutes.EXTERNAL_PLAYER_CUSTOMIZATION,
+            parentScreen = context.getString(R.string.settings_external_player_customization)
+        ))
+        add(SearchableSettingItem(
+            id = "external_player_wave_seeker",
+            title = context.getString(R.string.external_player_wave_seeker),
+            description = context.getString(R.string.external_player_wave_seeker_desc),
+            keywords = listOf("preview player", "external player", "waveform", "seeker", "progress", "bar"),
+            icon = MaterialSymbolIcon("graphic_eq"),
+            route = SettingsRoutes.EXTERNAL_PLAYER_CUSTOMIZATION,
+            parentScreen = context.getString(R.string.settings_external_player_customization)
+        ))
+
+        // ======================== GESTURES, NOTIFICATIONS, HOME & OTHER EXTRAS ========================
+        add(SearchableSettingItem(
+            id = "gesture_song_swipe_action",
+            title = context.getString(R.string.settings_song_swipe_action),
+            description = context.getString(R.string.settings_song_swipe_action_desc),
+            keywords = listOf("swipe", "song", "row", "gesture", "queue", "play next"),
+            icon = MaterialSymbolIcon("swipe_right", filled = true),
+            route = SettingsRoutes.GESTURES,
+            parentScreen = context.getString(R.string.settings_gestures)
+        ))
+        add(SearchableSettingItem(
+            id = "gesture_song_swipe_action_choose",
+            title = context.getString(R.string.settings_song_swipe_action_choose),
+            description = context.getString(R.string.settings_song_swipe_action_desc),
+            keywords = listOf("swipe action", "song", "choose", "queue", "favorite", "gesture"),
+            icon = MaterialSymbolIcon("swipe_right", filled = true),
+            route = SettingsRoutes.GESTURES,
+            parentScreen = context.getString(R.string.settings_gestures)
+        ))
+        add(SearchableSettingItem(
+            id = "notifications_sleep_timer_status",
+            title = context.getString(R.string.notifications_sleep_timer_status),
+            description = context.getString(R.string.notifications_sleep_timer_status_desc),
+            keywords = listOf("sleep timer", "notification", "countdown", "status"),
+            icon = RhythmIcons.AccessTime,
+            route = SettingsRoutes.NOTIFICATIONS,
+            parentScreen = context.getString(R.string.settings_notifications)
+        ))
+        add(SearchableSettingItem(
+            id = "notifications_cloud_sync_alerts",
+            title = context.getString(R.string.notifications_cloud_sync_alerts),
+            description = context.getString(R.string.notifications_cloud_sync_alerts_desc),
+            keywords = listOf("cloud", "sync", "streaming", "alerts", "notification"),
+            icon = MaterialSymbolIcon("cloud"),
+            route = SettingsRoutes.NOTIFICATIONS,
+            parentScreen = context.getString(R.string.settings_notifications)
+        ))
+        add(SearchableSettingItem(
+            id = "home_top_artists_count",
+            title = context.getString(R.string.settings_top_artists),
+            description = context.getString(R.string.settings_home_customization_desc),
+            keywords = listOf("home", "top artists", "count", "section", "artists"),
+            icon = MaterialSymbolIcon("people", filled = true),
+            route = SettingsRoutes.HOME_SCREEN,
+            parentScreen = context.getString(R.string.settings_home_customization)
+        ))
+        add(SearchableSettingItem(
+            id = "home_new_releases_count",
+            title = context.getString(R.string.settings_new_releases),
+            description = context.getString(R.string.settings_home_customization_desc),
+            keywords = listOf("home", "new releases", "albums", "count", "section"),
+            icon = MaterialSymbolIcon("new_releases", filled = true),
+            route = SettingsRoutes.HOME_SCREEN,
+            parentScreen = context.getString(R.string.settings_home_customization)
+        ))
+        add(SearchableSettingItem(
+            id = "home_recommended_count",
+            title = context.getString(R.string.settings_recommended),
+            description = context.getString(R.string.settings_home_customization_desc),
+            keywords = listOf("home", "recommended", "songs", "count", "section"),
+            icon = MaterialSymbolIcon("recommend", filled = true),
+            route = SettingsRoutes.HOME_SCREEN,
+            parentScreen = context.getString(R.string.settings_home_customization)
+        ))
+        add(SearchableSettingItem(
+            id = "home_discover_album_count",
+            title = context.getString(R.string.homescreencustomizationsettingsscreen_album_count),
+            description = context.getString(R.string.settings_home_customization_desc),
+            keywords = listOf("home", "discover", "carousel", "album count", "items"),
+            icon = MaterialSymbolIcon("view_carousel", filled = true),
+            route = SettingsRoutes.HOME_SCREEN,
+            parentScreen = context.getString(R.string.settings_home_customization)
+        ))
+        add(SearchableSettingItem(
+            id = "rhythm_themes_activation_mode",
+            title = context.getString(R.string.rhythm_themes_mode_title),
+            description = context.getString(R.string.rhythm_themes_mode_desc),
+            keywords = listOf("rhythm themes", "activation", "mode", "schedule", "auto", "manual"),
+            icon = MaterialSymbolIcon("event_repeat"),
+            route = SettingsRoutes.RHYTHM_THEMES,
+            parentScreen = context.getString(R.string.exp_section_rhythm_themes)
+        ))
+        add(SearchableSettingItem(
+            id = "artist_configure_delimiters",
+            title = context.getString(R.string.artist_configure_delimiters),
+            description = context.getString(R.string.settings_artist_parsing_desc),
+            keywords = listOf("artist", "delimiters", "separators", "split", "feat", "comma", "slash"),
+            icon = RhythmIcons.Settings,
+            route = SettingsRoutes.ARTIST_SEPARATORS,
+            parentScreen = context.getString(R.string.settings_artist_parsing)
+        ))
+        add(SearchableSettingItem(
+            id = "cache_room_stats",
+            title = context.getString(R.string.settings_storage_room_stats),
+            description = context.getString(R.string.settings_cache_management_desc),
+            keywords = listOf("room", "database", "stats", "storage", "sqlite", "songs"),
+            icon = MaterialSymbolIcon("table_chart", filled = true),
+            route = SettingsRoutes.CACHE_MANAGEMENT,
+            parentScreen = context.getString(R.string.settings_cache_management_title)
+        ))
+        add(SearchableSettingItem(
+            id = "media_scan_now",
+            title = context.getString(R.string.settings_scan_library_now),
+            description = context.getString(R.string.settings_scan_library_now_desc),
+            keywords = listOf("scan", "refresh", "library", "rescan", "media", "now"),
+            icon = MaterialSymbolIcon("sync"),
+            route = SettingsRoutes.MEDIA_SCAN,
+            parentScreen = context.getString(R.string.settings_media_scan_title)
+        ))
+        add(SearchableSettingItem(
+            id = "media_scan_blacklist_mode",
+            title = context.getString(R.string.settings_blacklist_mode),
+            description = context.getString(R.string.settings_blacklist_mode_desc),
+            keywords = listOf("blacklist", "exclude", "ignore", "folders", "media scan", "mode"),
+            icon = RhythmIcons.Block,
+            route = SettingsRoutes.MEDIA_SCAN,
+            parentScreen = context.getString(R.string.settings_media_scan_title)
+        ))
+        add(SearchableSettingItem(
+            id = "about_check_updates",
+            title = context.getString(R.string.settings_about_check_updates),
+            description = context.getString(R.string.updates_check_again),
+            keywords = listOf("check updates", "update", "version", "new release", "about"),
+            icon = RhythmIcons.Download,
+            route = SettingsRoutes.ABOUT,
+            parentScreen = context.getString(R.string.settings_about_title)
+        ))
+        add(SearchableSettingItem(
+            id = "about_report_bug",
+            title = context.getString(R.string.settings_about_report_bug),
+            description = "github.com/cromaguy/Rhythm/issues",
+            keywords = listOf("bug", "report", "issue", "feedback", "feature request", "github", "about"),
+            icon = RhythmIcons.BugReport,
+            route = SettingsRoutes.ABOUT,
+            parentScreen = context.getString(R.string.settings_about_title)
+        ))
+        add(SearchableSettingItem(
+            id = "about_open_source_libs",
+            title = context.getString(R.string.settings_about_open_source_libs),
+            description = context.getString(R.string.settings_about_view_dependencies),
+            keywords = listOf("open source", "licenses", "libraries", "dependencies", "gpl", "about"),
+            icon = RhythmIcons.Settings,
+            route = SettingsRoutes.ABOUT,
+            parentScreen = context.getString(R.string.settings_about_title)
+        ))
+        add(SearchableSettingItem(
+            id = "about_discord",
+            title = context.getString(R.string.aboutscreen_discord_community),
+            description = "discord.gg/XjPyUYPQYc",
+            keywords = listOf("discord", "community", "chat", "support", "server", "about"),
+            icon = MaterialSymbolIcon("chat", filled = true),
+            route = SettingsRoutes.ABOUT,
+            parentScreen = context.getString(R.string.settings_about_title)
+        ))
+        add(SearchableSettingItem(
+            id = "about_telegram",
+            title = context.getString(R.string.cd_telegram_support),
+            description = "t.me/RhythmSupport",
+            keywords = listOf("telegram", "community", "chat", "support", "group", "about"),
+            icon = MaterialSymbolIcon("send", filled = true),
+            route = SettingsRoutes.ABOUT,
+            parentScreen = context.getString(R.string.settings_about_title)
         ))
     }
 }
